@@ -37,6 +37,8 @@ final class Projects {
         final String id;
         String title;
         String state = "new";
+        String detail = "";
+        int progress = -1;
         String language = "auto";
         String glossary = "";
         String origin = "";
@@ -56,7 +58,8 @@ final class Projects {
             JSONArray pins = new JSONArray();
             for (double mark : marks) pins.put(mark);
             return new JSONObject().put("schema", 1).put("id", id).put("title", title)
-                    .put("state", state).put("language", language).put("glossary", glossary)
+                    .put("state", state).put("detail", detail).put("progress", progress)
+                    .put("language", language).put("glossary", glossary)
                     .put("origin", origin).put("keep", keep).put("stereo", stereo)
                     .put("trimStart", trimStart).put("trimEnd", trimEnd)
                     .put("updated", updated).put("segments", parts).put("marks", pins);
@@ -65,6 +68,8 @@ final class Projects {
         static Entry parse(String id, JSONObject value) throws JSONException {
             Entry entry = new Entry(id, value.getString("title"));
             entry.state = value.optString("state", "done");
+            entry.detail = value.optString("detail");
+            entry.progress = Math.max(-1, Math.min(100, value.optInt("progress", -1)));
             entry.language = value.optString("language", "auto");
             entry.glossary = value.optString("glossary");
             entry.origin = value.optString("origin");
@@ -201,7 +206,7 @@ final class Projects {
 
     void pack(Entry entry, OutputStream stream) throws IOException {
         try (ZipOutputStream zip = new ZipOutputStream(stream)) {
-            JSONObject portable = entry.json().put("origin", "").put("state", "done");
+            JSONObject portable = entry.json().put("origin", "").put("state", "done").put("detail", "").put("progress", -1);
             zip.putNextEntry(new ZipEntry("project.json"));
             zip.write(portable.toString().getBytes(StandardCharsets.UTF_8));
             zip.closeEntry();
@@ -247,6 +252,8 @@ final class Projects {
             if (manifest == null || manifest.optInt("schema") != 1) throw new IOException("Unknown project format");
             Entry imported = Entry.parse(draft.id, manifest);
             imported.state = "done";
+            imported.detail = "";
+            imported.progress = -1;
             imported.origin = "";
             imported.keep = hasAudio;
             save(imported);

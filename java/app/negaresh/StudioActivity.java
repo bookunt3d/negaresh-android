@@ -31,6 +31,11 @@ public final class StudioActivity extends Activity {
     private Ui ui;
     private LinearLayout root;
     private LinearLayout content;
+    private ScrollView bodyScroll;
+    private TextView conversionPhase;
+    private ProgressBar conversionProgress;
+    private LinearLayout editorSegments;
+    private boolean stopRequested;
     private Projects.Entry entry;
     private int tab;
     private boolean dirty;
@@ -57,7 +62,8 @@ public final class StudioActivity extends Activity {
         @Override public void onReceive(Context context, Intent intent) {
             String changed = intent.getStringExtra(ConversionService.EXTRA_PROJECT);
             if (tab == 0) refreshLibrary();
-            if (tab == 1 && entry != null && entry.id.equals(changed) && isBusy(entry)) showProject(entry.id);
+            if (tab == 3) refreshRecent();
+            if (tab == 1 && entry != null && entry.id.equals(changed) && isBusy(entry)) refreshConversion();
         }
     };
 
@@ -70,9 +76,42 @@ public final class StudioActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(projectUpdates, updates, Context.RECEIVER_NOT_EXPORTED);
         else registerReceiver(projectUpdates, updates);
         changesListening = true;
-        showLibrary();
         reconcile();
+        if (saved != null && saved.getString("project") != null) showProject(saved.getString("project"));
+        else if (saved != null && saved.getInt("tab") == 0) showLibrary();
+        else if (saved != null && saved.getInt("tab") == 2) showSettings();
+        else showHome();
         if (saved == null) handle(getIntent());
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        persist();
+        state.putInt("tab", tab);
+        if (entry != null) state.putString("project", entry.id);
+        if (importing != null) state.putString("pack", importing.id);
+        if (exportEntry != null) {
+            state.putString("exportProject", exportEntry.id);
+            state.putInt("format", exportFormat);
+        }
+        super.onSaveInstanceState(state);
+    }
+
+    @Override protected void onRestoreInstanceState(Bundle state) {
+        super.onRestoreInstanceState(state);
+        try {
+            if (state.getString("exportProject") != null) {
+                exportEntry=projects.read(state.getString("exportProject"));
+                exportFormat=state.getInt("format");
+            }
+            String pack=state.getString("pack");
+            if (pack != null) for (ModelPacks.Pack item : packs.catalog()) if (item.id.equals(pack)) importing=item;
+        } catch (IOException ignored) { }
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (tab == 3 && recent != null) refreshRecent();
+        if (tab == 0 && list != null) refreshLibrary();
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -91,8 +130,14 @@ public final class StudioActivity extends Activity {
             chooseFiles();
         } else if (Intent.ACTION_SEND.equals(intent.getAction()) ||
                 Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction()) || Intent.ACTION_VIEW.equals(intent.getAction())) {
-            List<Uri> files = collect(intent);
-            if (!files.isEmpty()) intake(files);
+            try {
+                List<Uri> files = collect(intent);
+                if (!files.isEmpty()) intake(files);
+                else toast("فایل صوتی یا ویدیویی در دسترس نیست.");
+            } catch (RuntimeException error) {
+                android.util.Log.w("Negaresh", "Invalid shared file", error);
+                toast("فایل اشتراکی خوانده نشد. آن را در برنامه باز کن.");
+            }
         }
     }
 
@@ -105,44 +150,136 @@ public final class StudioActivity extends Activity {
         root = ui.column();
         root.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
         root.setBackgroundColor(ui.paper);
-        root.setPadding(ui.dp(18), ui.dp(15), ui.dp(18), 0);
-        if (Build.VERSION.SDK_INT >= 30) {
-            getWindow().setDecorFitsSystemWindows(false);
-            root.setOnApplyWindowInsetsListener((view, insets) -> {
-                android.graphics.Insets edge = insets.getInsets(WindowInsets.Type.systemBars()
-                        | WindowInsets.Type.displayCutout());
-                view.setPadding(ui.dp(18) + edge.left, ui.dp(15) + edge.top,
-                        ui.dp(18) + edge.right, edge.bottom);
-                return insets;
-            });
-            android.view.WindowInsetsController controller = getWindow().getInsetsController();
-            if (controller != null) {
-                int flags = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                        | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-                controller.setSystemBarsAppearance(preferences().getBoolean("dark", false) ? 0 : flags, flags);
-            }
+        root.setPadding(ui.dp(18), ui.dp(7), ui.dp(18), 0);
+
+        LinearLayout header = ui.row();
+        header.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        header.setMinimumHeight(ui.dp(64));
+        Symbol mark = new Symbol(this, tab == 1 ? Symbol.Shape.BACK : Symbol.Shape.WAVE, ui.accent);
+        mark.setBackground(ui.background(ui.tint, 0, 14));
+        header.addView(mark, new LinearLayout.LayoutParams(ui.dp(40), ui.dp(40)));
+        if (tab == 1) {
+            mark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+            mark.setContentDescription("بازگشت به پروژه‌ها");
+            mark.setOnClickListener(view -> showLibrary());
         }
-        getWindow().setNavigationBarColor(ui.paper);
-        getWindow().setStatusBarColor(ui.paper);
-        root.addView(ui.label(title, 25, ui.ink, true));
-        if (!subtitle.isEmpty()) root.addView(ui.label(subtitle, 14, ui.muted, false));
-        ui.gap(root, 12);
+        LinearLayout heading = ui.column();
+        LinearLayout.LayoutParams fill = new LinearLayout.LayoutParams(0,-2,1);
+        fill.setMarginStart(ui.dp(10));
+        TextView name = ui.label(title, tab == 3 ? 23 : 21, ui.ink, true);
+        name.setMaxLines(1);
+        name.setEllipsize(TextUtils.TruncateAt.END);
+        heading.addView(name);
+        if (!subtitle.isEmpty()) heading.addView(ui.label(subtitle,12,ui.muted,false));
+        header.addView(heading,fill);
+        if (tab == 3) {
+            TextView offline=ui.label("آفلاین",12,ui.accent,true);
+            offline.setPadding(ui.dp(10),ui.dp(5),ui.dp(10),ui.dp(5));
+            offline.setBackground(ui.background(ui.tint,0,20));
+            header.addView(offline);
+        }
+        root.addView(header);
+        ui.gap(root, 11);
+
         ScrollView scroll = new ScrollView(this);
+        bodyScroll = scroll;
         scroll.setFillViewport(true);
+        scroll.setClipToPadding(false);
         content = ui.column();
-        content.setPadding(0, 0, 0, ui.dp(20));
+        content.setPadding(0, 0, 0, ui.dp(18));
         scroll.addView(content);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout navigation = ui.row();
-        navigation.setPadding(0, ui.dp(6), 0, ui.dp(8));
-        ui.cell(navigation, ui.button("کتابخانه", tab == 0, this::showLibrary));
-        ui.cell(navigation, ui.button("میکروفون", false, () -> {
-            persist();
-            startActivity(new Intent(this, MainActivity.class).putExtra(MainActivity.OPEN_LIVE, true));
-        }));
-        ui.cell(navigation, ui.button("زبان‌ها و تنظیمات", tab == 2, this::showSettings));
+        navigation.setPadding(ui.dp(5), ui.dp(4), ui.dp(5), ui.dp(4));
+        navigation.setBackground(ui.background(ui.panel, ui.line, 18));
+        ui.cell(navigation, ui.tab("خانه", Symbol.Shape.HOME, tab == 3, this::showHome));
+        ui.cell(navigation, ui.tab("پروژه‌ها", Symbol.Shape.FOLDER, tab == 0 || tab == 1, this::showLibrary));
+        ui.cell(navigation, ui.tab("تنظیمات", Symbol.Shape.SETTINGS, tab == 2, this::showSettings));
         root.addView(navigation);
+        ui.gap(root, 8);
+        ui.systemBars(this, root);
         setContentView(root);
+    }
+
+    private LinearLayout recent;
+
+    private void openMicrophone(boolean record) {
+        persist();
+        startActivity(new Intent(this, MainActivity.class).putExtra(MainActivity.OPEN_RECORD, record));
+    }
+
+    private void showHome() {
+        persist();
+        releasePlayer();
+        entry = null;
+        tab = 3;
+        frame("نگارش", "تبدیل گفتار به متن");
+        LinearLayout hero = ui.column();
+        hero.setPadding(ui.dp(19),ui.dp(17),ui.dp(19),ui.dp(17));
+        android.graphics.drawable.GradientDrawable gradient = new android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.TR_BL,
+                new int[]{0xff0b2526,0xff154f47,0xff276247});
+        gradient.setCornerRadius(ui.dp(23));
+        hero.setBackground(gradient);
+        hero.addView(ui.label("گفتار زنده",26,0xfff6fff7,true));
+        hero.addView(ui.label("هم‌زمان با حرف‌زدن، متن را ببین.",14,0xffc8e9d9,false));
+        Symbol wave = new Symbol(this,Symbol.Shape.LIVE_WAVE,0xff8bdcc0);
+        hero.addView(wave,new LinearLayout.LayoutParams(-1,ui.dp(52)));
+        hero.addView(ui.action("ورود به حالت زنده",0xff143b30,0xffc1efd7,()->openMicrophone(false)));
+        content.addView(hero);
+
+        ui.gap(content,11);
+        LinearLayout sources = ui.row();
+        ui.cell(sources,sourceCard(Symbol.Shape.FOLDER,"باز کردن فایل","صوت یا ویدیو",this::chooseFiles));
+        ui.cell(sources,sourceCard(Symbol.Shape.MIC,"ضبط صدا","تبدیل پس از توقف",()->openMicrophone(true)));
+        content.addView(sources);
+
+        ui.gap(content,19);
+        LinearLayout title = ui.row();
+        title.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        TextView name = ui.label("پروژه‌های اخیر",18,ui.ink,true);
+        title.addView(name,new LinearLayout.LayoutParams(0,-2,1));
+        title.addView(ui.action("همهٔ پروژه‌ها",ui.accent,ui.tint,this::showLibrary));
+        content.addView(title);
+        ui.gap(content,8);
+        recent = ui.column();
+        content.addView(recent);
+        refreshRecent();
+    }
+
+    private View sourceCard(Symbol.Shape icon,String name,String info,Runnable action) {
+        LinearLayout card=ui.card();
+        Symbol symbol=new Symbol(this,icon,ui.accent);
+        symbol.setBackground(ui.background(ui.tint,0,10));
+        card.addView(symbol,new LinearLayout.LayoutParams(ui.dp(34),ui.dp(34)));
+        ui.gap(card,4);
+        card.addView(ui.label(name,15,ui.ink,true));
+        card.addView(ui.label(info,12,ui.muted,false));
+        card.setFocusable(true);
+        card.setOnClickListener(v->action.run());
+        return card;
+    }
+
+    private void refreshRecent() {
+        if(tab!=3 || recent==null)return;
+        recent.removeAllViews();
+        List<Projects.Entry> entries=projects.all();
+        if(entries.isEmpty()){
+            LinearLayout empty=ui.card();
+            empty.addView(ui.label("نتیجهٔ اولین تبدیل اینجا ذخیره می‌شود.",14,ui.muted,false));
+            recent.addView(empty);
+            return;
+        }
+        for (int i=0;i<Math.min(3,entries.size());i++) {
+            Projects.Entry project=entries.get(i);
+            LinearLayout row=ui.card();
+            row.addView(ui.label(project.title,15,ui.ink,true));
+            row.addView(ui.label(state(project.state)+" · "+project.segments.size()+" بند",12,ui.muted,false));
+            row.setFocusable(true);
+            row.setOnClickListener(v->showProject(project.id));
+            recent.addView(row);
+            ui.gap(recent,6);
+        }
     }
 
     private LinearLayout list;
@@ -376,6 +513,8 @@ public final class StudioActivity extends Activity {
 
     private void enqueue(Projects.Entry project) throws IOException {
         project.state = "queued";
+        project.detail = "";
+        project.progress = -1;
         projects.save(project);
         Intent service = new Intent(this, ConversionService.class)
                 .putExtra(ConversionService.EXTRA_PROJECT, project.id);
@@ -386,6 +525,7 @@ public final class StudioActivity extends Activity {
         } catch (RuntimeException failure) {
             ConversionService.release(project.id);
             project.state="stopped";
+            project.detail="آغاز پردازش ممکن نبود. دوباره از داخل برنامه تلاش کن.";
             projects.save(project);
             throw failure;
         }
@@ -398,13 +538,43 @@ public final class StudioActivity extends Activity {
         catch (IOException | IllegalArgumentException error) { showLibrary(); toast("پروژه در دسترس نیست."); return; }
         releasePlayer();
         tab = 1;
+        stopRequested = false;
+        conversionPhase = null;
+        conversionProgress = null;
         frame(entry.title, state(entry.state) + " · " + ModelPacks.languageName(entry.language));
         Projects.Entry project = entry;
         if (isBusy(project)) {
-            content.addView(ui.button("توقف پردازش", false, () -> startService(
-                    new Intent(this, ConversionService.class).setAction(ConversionService.ACTION_STOP)
-                            .putExtra(ConversionService.EXTRA_PROJECT, project.id))));
+            LinearLayout progressCard=ui.card();
+            TextView phase=ui.label(project.detail.isEmpty() ? state(project.state) : project.detail,
+                    16, ui.ink, true);
+            conversionPhase = phase;
+            progressCard.addView(phase);
+            ProgressBar progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
+            conversionProgress = progress;
+            progress.setIndeterminate(project.progress < 0);
+            progress.setMax(100);
+            if (project.progress >= 0) progress.setProgress(project.progress);
+            progressCard.addView(progress,new LinearLayout.LayoutParams(-1,ui.dp(12)));
+            ui.gap(progressCard,6);
+            progressCard.addView(ui.button("توقف پردازش", false, () -> {
+                try {
+                    startService(new Intent(this, ConversionService.class).setAction(ConversionService.ACTION_STOP)
+                            .putExtra(ConversionService.EXTRA_PROJECT, project.id));
+                    stopRequested = true;
+                    phase.setText("در حال توقف…");
+                } catch (RuntimeException error) { toast("فرمان توقف ارسال نشد."); }
+            }));
+            content.addView(progressCard);
         } else {
+            if ("error".equals(project.state) || "stopped".equals(project.state)) {
+                LinearLayout notice=ui.card();
+                notice.addView(ui.label(project.detail.isEmpty()
+                        ? "پردازش متوقف شد. متن ذخیره‌شده پایین صفحه در دسترس است."
+                        : project.detail,14,ui.ink,false));
+                notice.addView(ui.button("تنظیمات و تلاش دوباره",true,()->retry(project)));
+                content.addView(notice);
+                ui.gap(content,8);
+            }
             LinearLayout actions = ui.row();
             ui.cell(actions, ui.button("خروجی", true, this::chooseExport));
             ui.cell(actions, ui.button("یادداشت جلسه", false, this::meetingNotes));
@@ -422,9 +592,42 @@ public final class StudioActivity extends Activity {
         content.addView(query);
         ui.gap(content, 8);
         LinearLayout segments = ui.column();
+        editorSegments = segments;
         content.addView(segments);
         listen(query, value -> { projectFilter = value; renderSegments(segments); });
         renderSegments(segments);
+    }
+
+    private void refreshConversion() {
+        try {
+            Projects.Entry update = projects.read(entry.id);
+            int scroll = bodyScroll.getScrollY();
+            if (!isBusy(update)) {
+                showProject(update.id);
+                bodyScroll.post(() -> bodyScroll.scrollTo(0, scroll));
+                return;
+            }
+            boolean moreText = update.segments.size() != entry.segments.size()
+                    || update.updated != entry.updated && !update.segments.isEmpty()
+                    && entry.segments.size() == update.segments.size()
+                    && !entry.segments.get(0).text.equals(update.segments.get(0).text);
+            entry = update;
+            if (conversionPhase != null && !stopRequested) conversionPhase.setText(
+                    update.detail.isEmpty() ? state(update.state) : update.detail);
+            if (conversionProgress != null) {
+                boolean indeterminate = update.progress < 0;
+                if (conversionProgress.isIndeterminate() != indeterminate) {
+                    conversionProgress.setIndeterminate(indeterminate);
+                }
+                if (!indeterminate) conversionProgress.setProgress(update.progress);
+            }
+            if (moreText && editorSegments != null) {
+                renderSegments(editorSegments);
+                bodyScroll.post(() -> bodyScroll.scrollTo(0, scroll));
+            }
+        } catch (IOException error) {
+            android.util.Log.w("Negaresh", "Unable to refresh conversion", error);
+        }
     }
 
     private void renderSegments(LinearLayout container) {
@@ -464,11 +667,13 @@ public final class StudioActivity extends Activity {
         LinearLayout playerCard = ui.card();
         LinearLayout row = ui.row();
         ui.cell(row, ui.button("۵ ثانیه عقب", false, () -> {
-            if (playerReady) player.seekTo(Math.max(0, player.getCurrentPosition()-5000));
+            usePlayer(ready -> ready.seekTo(Math.max(0, ready.getCurrentPosition()-5000)));
         }));
         play = ui.button("پخش", true, this::togglePlayer);
         ui.cell(row, play);
         ui.cell(row, ui.button("سرعت", false, this::chooseSpeed));
+        playerCard.addView(ui.label("پخش و بازبینی",15,ui.ink,true));
+        ui.gap(playerCard,6);
         playerCard.addView(row);
         seek = new SeekBar(this);
         seek.setMax(1000);
@@ -477,14 +682,14 @@ public final class StudioActivity extends Activity {
         playerCard.addView(position);
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar bar,int p,boolean fromUser) {
-                if (fromUser && playerReady) position.setText(stamp(player.getDuration()*p/1000000.0));
+                if (fromUser) usePlayer(ready -> position.setText(stamp(ready.getDuration()*p/1000000.0)));
             }
             @Override public void onStartTrackingTouch(SeekBar bar) { seeking=true; }
             @Override public void onStopTrackingTouch(SeekBar bar) {
                 seeking=false;
                 if (playerReady) {
                     loopEnd=0;
-                    player.seekTo((int)(player.getDuration() * (bar.getProgress()/1000.0)));
+                    usePlayer(ready -> ready.seekTo((int)(ready.getDuration() * (bar.getProgress()/1000.0))));
                 }
             }
         });
@@ -511,30 +716,57 @@ public final class StudioActivity extends Activity {
     private final Runnable tick = new Runnable() {
         @Override public void run() {
             if (!playerReady || player == null) return;
-            int duration = player.getDuration(), time = player.getCurrentPosition();
-            if (loopEnd > 0 && player.isPlaying() && time >= loopEnd*1000) player.seekTo((int)(loopStart*1000));
-            if (duration > 0 && !seeking) seek.setProgress((int)(1000.0*time/duration));
-            if (!seeking) position.setText(stamp(time/1000.0) + " / " + stamp(duration/1000.0));
-            uiThread.postDelayed(this, 250);
+            usePlayer(ready -> {
+                int duration=ready.getDuration(), time=ready.getCurrentPosition();
+                if (loopEnd > 0 && ready.isPlaying() && time >= loopEnd*1000) ready.seekTo((int)(loopStart*1000));
+                if (duration > 0 && !seeking) seek.setProgress((int)(1000.0*time/duration));
+                if (!seeking) position.setText(stamp(time/1000.0) + " / " + stamp(duration/1000.0));
+                uiThread.postDelayed(this,250);
+            });
         }
     };
+
+    private void usePlayer(Consumer<MediaPlayer> action) {
+        MediaPlayer ready=player;
+        if (!playerReady || ready==null) return;
+        try { action.accept(ready); }
+        catch (RuntimeException error) {
+            android.util.Log.w("Negaresh", "Playback unavailable", error);
+            releasePlayer();
+            if (play!=null) play.setText("صدا در دسترس نیست");
+            toast("پخش این فایل روی دستگاه ممکن نبود.");
+        }
+    }
 
     private void playAt(double at, double repeatTo) {
         if (!playerReady) { toast("صدا برای پخش در دسترس نیست."); return; }
         loopStart=at;
         loopEnd=repeatTo;
-        player.seekTo((int)(at*1000));
-        player.start();
-        player.setPlaybackParams(new PlaybackParams().setSpeed(speed));
-        play.setText("مکث");
+        usePlayer(ready -> {
+            ready.seekTo((int)(at*1000));
+            ready.start();
+            play.setText("مکث");
+        });
+        applySpeed();
+    }
+
+    private void applySpeed() {
+        if (!playerReady || player == null || speed == 1f) return;
+        try { player.setPlaybackParams(new PlaybackParams().setSpeed(speed)); }
+        catch (RuntimeException error) {
+            speed=1f;
+            toast("تغییر سرعت برای این فایل در دسترس نیست.");
+        }
     }
 
     private void togglePlayer() {
         if (!playerReady) { toast("صدا در دسترس نیست."); return; }
-        if (player.isPlaying()) {
-            player.pause();
-            play.setText("پخش");
-        } else playAt(player.getCurrentPosition()/1000.0,0);
+        usePlayer(ready -> {
+            if (ready.isPlaying()) {
+                ready.pause();
+                play.setText("پخش");
+            } else playAt(ready.getCurrentPosition()/1000.0,0);
+        });
     }
 
     private void chooseSpeed() {
@@ -542,7 +774,12 @@ public final class StudioActivity extends Activity {
         float[] values = {.65f,.8f,1,1.25f,1.5f};
         new AlertDialog.Builder(this).setTitle("سرعت پخش").setItems(names,(dialog,choice)->{
             speed = values[choice];
-            if (playerReady && player.isPlaying()) player.setPlaybackParams(new PlaybackParams().setSpeed(speed));
+            usePlayer(ready -> {
+                if (ready.isPlaying()) {
+                    try { ready.setPlaybackParams(new PlaybackParams().setSpeed(speed)); }
+                    catch (RuntimeException error) { speed=1f; toast("تغییر سرعت در دسترس نیست."); }
+                }
+            });
         }).show();
     }
 
@@ -682,18 +919,55 @@ public final class StudioActivity extends Activity {
                             changed(); showProject(project.id);
                         }).setNegativeButton("انصراف",null).show();
             } else if (choice==1) clipboard(project.transcript());
-            else if (choice==2) {
-                if (!projects.audio(project.id).isFile() && project.origin.isEmpty()) {
-                    toast("صدا در دسترس نیست."); return;
-                }
-                chooseLanguage(code -> new AlertDialog.Builder(this).setTitle("تبدیل دوبارهٔ فایل")
-                        .setMessage("با شروع نتیجهٔ جدید، متن و ویرایش‌های فعلی جایگزین می‌شوند.")
-                        .setNegativeButton("انصراف",null).setPositiveButton("تبدیل",(d,b)->{
-                            try { project.language=code; enqueue(project); showProject(project.id); }
-                            catch (IOException error) { toast("پروژه به صف اضافه نشد."); }
-                        }).show());
-            } else confirmDeletion(project, choice==4);
+            else if (choice==2) retry(project);
+            else confirmDeletion(project, choice==4);
         }).show();
+    }
+
+    private void retry(Projects.Entry project) {
+        if (!projects.audio(project.id).isFile() && project.origin.isEmpty()) {
+            toast("صدای پروژه در دسترس نیست.");
+            return;
+        }
+        try {
+            String[] codes=packs.languages();
+            String[] names=new String[codes.length];
+            int selected=0;
+            for(int i=0;i<codes.length;i++){
+                names[i]=ModelPacks.languageName(codes[i]);
+                if(codes[i].equals(project.language))selected=i;
+            }
+            LinearLayout form=dialogForm();
+            Spinner language=new Spinner(this);
+            language.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,names));
+            language.setSelection(selected);
+            form.addView(ui.label("زبان گفتار",14,ui.muted,true));
+            form.addView(language);
+            CheckBox stereo=checkbox("دو گوینده روی کانال‌های چپ و راست",project.stereo);
+            form.addView(stereo);
+            EditText from=numeric(project.trimStart==0?"":Double.toString(project.trimStart),"شروع بازه، ثانیه");
+            EditText to=numeric(project.trimEnd==0?"":Double.toString(project.trimEnd),"پایان بازه، ثانیه");
+            form.addView(from);
+            form.addView(to);
+            if (!project.segments.isEmpty()) form.addView(ui.label(
+                    "اولین بند جدید جایگزین متن قبلی می‌شود.",13,ui.muted,false));
+            AlertDialog dialog=new AlertDialog.Builder(this).setTitle("تلاش دوباره")
+                    .setView(scrollForm(form)).setNegativeButton("انصراف",null).setPositiveButton("تبدیل",null).create();
+            dialog.setOnShowListener(x -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+                try {
+                    double start=seconds(from), end=seconds(to);
+                    if (end>0 && end<=start) { to.setError("پایان باید بعد از شروع باشد."); return; }
+                    project.language=codes[language.getSelectedItemPosition()];
+                    project.trimStart=start;
+                    project.trimEnd=end;
+                    project.stereo=stereo.isChecked();
+                    enqueue(project);
+                    dialog.dismiss();
+                    showProject(project.id);
+                } catch (IOException | RuntimeException error) { toast("پروژه به صف اضافه نشد."); }
+            }));
+            dialog.show();
+        } catch (IOException error) { toast("فهرست زبان‌ها در دسترس نیست."); }
     }
 
     private void confirmDeletion(Projects.Entry project, boolean entire) {
@@ -919,13 +1193,16 @@ public final class StudioActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
-        if(tab!=0) showLibrary();
+        if(tab==1) showLibrary();
+        else if(tab!=3) showHome();
         else super.onBackPressed();
     }
 
     @Override protected void onStop() {
         persist();
-        if(playerReady && player.isPlaying()){player.pause();play.setText("پخش");}
+        usePlayer(ready -> {
+            if (ready.isPlaying()) { ready.pause(); play.setText("پخش"); }
+        });
         super.onStop();
     }
 

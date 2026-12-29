@@ -153,6 +153,37 @@ static bool select_model(Job *job, const char *language) {
     return true;
 }
 
+/* Bound the language-classifier cost on Android x86_64 using the strongest
+ * contiguous four seconds. The recognizer still receives every input sample. */
+static int detect_section(Job *job, size_t count, char *language, size_t capacity, float *confidence) {
+#if defined(__ANDROID__) && defined(__x86_64__)
+    size_t window = SAMPLE_RATE * 4;
+#else
+    size_t window = count;
+#endif
+    size_t start = 0;
+    if (count > window) {
+        double energy = 0;
+        for (size_t i = 0; i < window; ++i) energy += job->section[i] * (double)job->section[i];
+        double best = energy;
+        for (size_t offset = STEP; offset + window <= count; offset += STEP) {
+            for (size_t j = 0; j < STEP; ++j) {
+                float leaving = job->section[offset - STEP + j];
+                float arriving = job->section[offset + window - STEP + j];
+                energy += arriving * (double)arriving - leaving * (double)leaving;
+            }
+            if (energy > best) {
+                best = energy;
+                start = offset;
+            }
+        }
+    } else {
+        window = count;
+    }
+    return tinylid_detect(job->lid, job->section + start, window, job->options.candidates,
+                          language, capacity, confidence);
+}
+
 static int end_section(Job *job, size_t count) {
     if (!count) return RECOGNITION_OK;
     if (cancelled(job)) return RECOGNITION_CANCELLED;
@@ -160,8 +191,7 @@ static int end_section(Job *job, size_t count) {
     job->section_cursor += (int64_t)count;
     char language[32];
     float confidence = 0;
-    int detected = tinylid_detect(job->lid, job->section, count, job->options.candidates,
-                                  language, sizeof(language), &confidence);
+    int detected = detect_section(job, count, language, sizeof(language), &confidence);
     if (detected == 0) {
         /* Keep silent audio after the first phrase so later word times stay aligned. */
         return job->recognition ? feed_recognition(job, job->section, count) : RECOGNITION_OK;

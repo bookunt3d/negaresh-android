@@ -7,15 +7,12 @@ import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
-import android.database.Cursor;
 import android.graphics.Color;
-import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.provider.OpenableColumns;
 import android.text.TextUtils;
 import android.util.Log;
 import android.view.Gravity;
@@ -39,8 +36,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class MainActivity extends Activity {
-    static final String OPEN_LIVE = "app.negaresh.OPEN_LIVE";
-    private static final int PICK_AUDIO = 11;
+    static final String OPEN_RECORD = "app.negaresh.OPEN_RECORD";
     private static final int SAVE_TEXT = 12;
     private static final int MICROPHONE_PERMISSION = 13;
     private static final int MODE_FILE = 0;
@@ -53,11 +49,9 @@ public final class MainActivity extends Activity {
     private static final String[] LANGUAGE_CODES = {"auto", "fa", "en"};
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
-    private final Button[] sourceButtons = new Button[3];
+    private final Button[] sourceButtons = new Button[2];
     private final Button[] languageButtons = new Button[LANGUAGE_CODES.length];
     private final StringBuilder transcript = new StringBuilder();
-    private Uri document;
-    private String fileName = "";
     private String exportText;
     private String transcriptName;
     private String tentative = "";
@@ -66,9 +60,7 @@ public final class MainActivity extends Activity {
     private int languageIndex;
     private AtomicBoolean active;
     private AtomicBoolean microphoneStop;
-    private LinearLayout fileControls;
     private TextView liveLanguageHint;
-    private Button chooseButton;
     private Button openProject;
     private Button extendedLanguageButton;
     private Button markButton;
@@ -85,13 +77,15 @@ public final class MainActivity extends Activity {
     private volatile double latestRms;
     private String extendedLanguage;
     private Button startButton;
+    private TextView captureTitle;
+    private TextView captureHint;
+    private View idleWave;
+    private LinearLayout resultActions;
     private Button copyButton;
     private Button saveButton;
-    private TextView fileLabel;
     private TextView status;
     private TextView output;
     private ProgressBar progress;
-    private long progressUpdateMillis;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -100,11 +94,16 @@ public final class MainActivity extends Activity {
         Ui palette = new Ui(this);
         PAPER=palette.paper; WHITE=palette.panel; INK=palette.ink; MUTED=palette.muted;
         LINE=palette.line; TEAL=palette.accent; MINT=palette.tint;
-        if (getIntent().getBooleanExtra(OPEN_LIVE, false)) inputMode = MODE_LIVE;
+        if (state == null && acceptIntent(getIntent())) return;
+        inputMode = state == null
+                ? (getIntent().getBooleanExtra(OPEN_RECORD, false) ? MODE_RECORD : MODE_LIVE)
+                : state.getInt("mode", MODE_LIVE);
+        recentProject = state == null ? null : state.getString("result");
+        exportText = state == null ? null : state.getString("pendingExport");
         languageIndex = getPreferences(MODE_PRIVATE).getInt("language", 0);
         languageIndex = Math.max(0, Math.min(languageIndex, LANGUAGE_CODES.length - 1));
         buildScreen();
-        if (state == null) acceptIntent(getIntent());
+        if (recentProject != null) restoreTranscript();
     }
 
     @Override
@@ -114,237 +113,194 @@ public final class MainActivity extends Activity {
         acceptIntent(intent);
     }
 
-    private void acceptIntent(Intent intent) {
-        String action = intent.getAction();
-        if (Intent.ACTION_VIEW.equals(action) || Intent.ACTION_SEND.equals(action)
-                || Intent.ACTION_SEND_MULTIPLE.equals(action)) {
-            Intent studio = new Intent(intent).setClass(this, StudioActivity.class);
-            startActivity(studio);
+    @Override
+    protected void onSaveInstanceState(Bundle state) {
+        state.putInt("mode", inputMode);
+        state.putString("result", recentProject);
+        if (exportText != null && exportText.length() <= 12000) state.putString("pendingExport", exportText);
+        super.onSaveInstanceState(state);
+    }
+
+    private void restoreTranscript() {
+        try {
+            Projects.Entry project = projects.read(recentProject);
+            transcript.setLength(0);
+            transcript.append(project.transcript());
+            transcriptName = project.title;
+            if (transcript.length() > 0) renderTranscript();
+            refreshControls();
+        } catch (IOException | IllegalArgumentException ignored) {
+            recentProject = null;
+            refreshControls();
         }
+    }
+
+    private boolean acceptIntent(Intent intent) {
+        String action = intent.getAction();
+        if (!Intent.ACTION_MAIN.equals(action) && !Intent.ACTION_VIEW.equals(action) && !Intent.ACTION_SEND.equals(action)
+                && !Intent.ACTION_SEND_MULTIPLE.equals(action)) return false;
+        Intent studio = new Intent(intent).setClass(this, StudioActivity.class);
+        try {
+            startActivity(studio);
+        } catch (RuntimeException error) {
+            Log.w("Negaresh", "Unable to open shared audio", error);
+            Toast.makeText(this, "باز کردن فایل اشتراکی ممکن نبود.", Toast.LENGTH_LONG).show();
+        }
+        finish();
+        return true;
     }
 
     private void buildScreen() {
-        FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(PAPER);
+        Ui ui = new Ui(this);
+        LinearLayout root = column();
         root.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
-        root.setOnApplyWindowInsetsListener((view, insets) -> {
-            if (Build.VERSION.SDK_INT >= 30) {
-                android.graphics.Insets edges = insets.getInsets(
-                        WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-                view.setPadding(edges.left, edges.top, edges.right, edges.bottom);
-            }
-            return insets;
-        });
+        root.setBackgroundColor(PAPER);
+        root.setPadding(dp(18), dp(8), dp(18), 0);
+
+        LinearLayout header = row();
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        Button back = button("بازگشت", false, this::finish);
+        header.addView(back, new LinearLayout.LayoutParams(dp(76), -2));
+        TextView headerTitle = label("میکروفون", 23, INK, true);
+        LinearLayout.LayoutParams headerFill = new LinearLayout.LayoutParams(0,-2,1);
+        headerFill.setMarginStart(dp(12));
+        header.addView(headerTitle, headerFill);
+        openProject = button("باز کردن پروژه", false, this::showRecentProject);
+        header.addView(openProject);
+        root.addView(header);
+        space(root, 12);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
-        scroll.setClipToPadding(false);
-        root.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
-
         LinearLayout page = column();
-        page.setPadding(dp(20), dp(22), dp(20), dp(26));
-        scroll.addView(page, new ScrollView.LayoutParams(-1, -2));
+        page.setPadding(0, 0, 0, dp(16));
+        scroll.addView(page, new ScrollView.LayoutParams(-1,-2));
+        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
 
-        LinearLayout identity = row();
-        identity.setGravity(Gravity.CENTER_VERTICAL);
-        android.widget.ImageView mark = new android.widget.ImageView(this);
-        mark.setImageResource(app.negaresh.R.drawable.ic_negaresh);
-        mark.setBackground(round(TEAL, 14, 0));
-        mark.setClipToOutline(true);
-        identity.addView(mark, new LinearLayout.LayoutParams(dp(44), dp(44)));
-        TextView title = label("نگارش", 27, INK, true);
-        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0, -2, 1);
-        titleParams.setMarginStart(dp(11));
-        identity.addView(title, titleParams);
-        TextView offline = label("پردازش آفلاین", 12, TEAL, true);
-        offline.setPadding(dp(12), dp(6), dp(12), dp(6));
-        offline.setBackground(round(MINT, 18, 0));
-        identity.addView(offline);
-        page.addView(identity);
-        space(page, 11);
-        LinearLayout navigation = row();
-        new Ui(this).cell(navigation, button("کتابخانه و پروژه‌ها", false,
-                () -> startActivity(new Intent(this, StudioActivity.class))));
-        openProject = button("باز کردن فایل", false,
-                () -> { if (recentProject == null) openAudioPicker(); else showRecentProject(); });
-        new Ui(this).cell(navigation, openProject);
-        page.addView(navigation);
-        space(page, 14);
-        page.addView(label("تبدیل گفتار به متن", 29, INK, true));
-        space(page, 5);
-        page.addView(label("فارسی و انگلیسی، روی همین دستگاه", 15, MUTED, false));
-        space(page, 21);
-
-        LinearLayout inputCard = card();
-        page.addView(inputCard);
-        inputCard.addView(label("منبع صدا", 17, INK, true));
-        space(inputCard, 8);
         LinearLayout sources = row();
-        String[] sourceLabels = {"فایل صوتی", "حالت زنده", "ضبط صدا"};
-        for (int i = 0; i < sourceLabels.length; ++i) {
-            final int mode = i;
-            Button option = button(sourceLabels[i], false);
-            option.setOnClickListener(view -> {
-                inputMode = mode;
-                setStatus("", MUTED);
+        String[] titles = {"حالت زنده", "ضبط و تبدیل"};
+        for(int i=0;i<titles.length;i++){
+            final int mode=i+1;
+            sourceButtons[i]=button(titles[i],false,()->{
+                inputMode=mode;
+                setStatus("",MUTED);
                 refreshControls();
             });
-            sourceButtons[i] = option;
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1);
-            if (i > 0) params.setMarginStart(dp(6));
-            sources.addView(option, params);
+            ui.cell(sources,sourceButtons[i]);
         }
-        inputCard.addView(sources);
-        fileControls = column();
-        inputCard.addView(fileControls);
-        space(fileControls, 10);
-        fileLabel = label("فایلی انتخاب نشده", 14, MUTED, false);
-        fileLabel.setMaxLines(2);
-        fileLabel.setEllipsize(TextUtils.TruncateAt.END);
-        fileControls.addView(fileLabel);
-        space(fileControls, 8);
+        page.addView(sources);
+        space(page,10);
 
-        chooseButton = button("انتخاب فایل", false);
-        chooseButton.setOnClickListener(view -> openAudioPicker());
-        fileControls.addView(chooseButton, new LinearLayout.LayoutParams(-1, -2));
-        space(inputCard, 17);
-        inputCard.addView(label("زبان گفتار", 15, INK, true));
-        space(inputCard, 6);
-        LinearLayout modes = row();
-        String[] labels = {"خودکار", "فارسی", "English"};
-        for (int i = 0; i < labels.length; ++i) {
-            final int index = i;
-            Button option = button(labels[i], false);
-            option.setOnClickListener(view -> {
-                languageIndex = index;
-                extendedLanguage = null;
-                getPreferences(MODE_PRIVATE).edit().putInt("language", index).apply();
+        LinearLayout hero=column();
+        android.graphics.drawable.GradientDrawable gradient=new android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.TR_BL,new int[]{0xff102b2a,0xff225949});
+        gradient.setCornerRadius(dp(21));
+        hero.setBackground(gradient);
+        hero.setPadding(dp(15),dp(14),dp(15),dp(14));
+        captureTitle=label("",22,0xfff4fff4,true);
+        hero.addView(captureTitle);
+        captureHint=label("",13,0xffd1ecdd,false);
+        hero.addView(captureHint);
+        Symbol idleWave = new Symbol(this,Symbol.Shape.LIVE_WAVE,0xff83d9b1);
+        this.idleWave=idleWave;
+        hero.addView(idleWave,new LinearLayout.LayoutParams(-1,dp(54)));
+        meter=new WaveMeter(this);
+        hero.addView(meter,new LinearLayout.LayoutParams(-1,dp(54)));
+        page.addView(hero);
+        space(page,12);
+
+        LinearLayout languages = card();
+        languages.addView(label("زبان گفتار",15,INK,true));
+        space(languages,5);
+        LinearLayout options=row();
+        String[] labels={"خودکار","فارسی","English"};
+        for(int i=0;i<labels.length;i++){
+            final int index=i;
+            languageButtons[i]=button(labels[i],false,()->{
+                languageIndex=index;
+                extendedLanguage=null;
+                getPreferences(MODE_PRIVATE).edit().putInt("language",index).apply();
                 refreshControls();
             });
-            languageButtons[i] = option;
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1);
-            if (i > 0) params.setMarginStart(dp(6));
-            modes.addView(option, params);
+            ui.cell(options,languageButtons[i]);
         }
-        inputCard.addView(modes);
-        Button moreLanguages = button("زبان‌های نصب‌شدهٔ دیگر", false, this::chooseExtendedLanguage);
-        space(inputCard, 5);
-        inputCard.addView(moreLanguages);
-        extendedLanguageButton = moreLanguages;
-        liveLanguageHint = label("در حالت زنده، تشخیص خودکار زبان را پس از مکث طولانی بازبینی می‌کند.",
-                12, MUTED, false);
-        liveLanguageHint.setPadding(0, dp(7), 0, 0);
-        inputCard.addView(liveLanguageHint);
-        space(inputCard, 14);
+        languages.addView(options);
+        extendedLanguageButton=button("زبان‌های نصب‌شدهٔ دیگر",false,this::chooseExtendedLanguage);
+        space(languages,5);
+        languages.addView(extendedLanguageButton);
+        liveLanguageHint=label("تشخیص خودکار بعد از مکث طولانی، زبان را بازبینی می‌کند.",12,MUTED,false);
+        languages.addView(liveLanguageHint);
+        page.addView(languages);
+        space(page,12);
 
-        startButton = button("تبدیل به متن", true);
-        startButton.setOnClickListener(view -> {
-            if (active != null) {
-                if (microphoneStop != null) microphoneStop.set(true);
-                else active.set(true);
-                startButton.setEnabled(false);
-                setStatus("در حال نهایی‌کردن…", MUTED);
-            } else if (inputMode == MODE_FILE) {
-                startTranscription(MODE_FILE);
-            } else if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
-                    == PackageManager.PERMISSION_GRANTED) {
-                startTranscription(inputMode);
-            } else {
-                pendingMicMode = inputMode;
-                requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, MICROPHONE_PERMISSION);
-            }
-        });
-        inputCard.addView(startButton, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout result=card();
+        result.addView(label("متن گفتار",17,INK,true));
+        output=label("",16,INK,false);
+        output.setTextSize(getSharedPreferences("studio",MODE_PRIVATE).getInt("textSize",18));
+        output.setTextAlignment(View.TEXT_ALIGNMENT_TEXT_START);
+        output.setTextIsSelectable(true);
+        output.setLineSpacing(dp(5),1.08f);
+        result.addView(output);
+        showOutputHint("بعد از شروع، متن اینجا ظاهر می‌شود.");
+        space(result,7);
+        resultActions=row();
+        copyButton=button("کپی متن",false,this::copyText);
+        saveButton=button("ذخیرهٔ TXT",false,this::openSavePicker);
+        ui.cell(resultActions,copyButton);
+        ui.cell(resultActions,saveButton);
+        result.addView(resultActions);
+        page.addView(result);
 
-        progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        LinearLayout dock=card();
+        progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
         progress.setMax(1000);
         progress.setProgressTintList(ColorStateList.valueOf(TEAL));
         progress.setIndeterminateTintList(ColorStateList.valueOf(TEAL));
-        LinearLayout.LayoutParams progressParams = new LinearLayout.LayoutParams(-1, dp(8));
-        progressParams.topMargin = dp(10);
-        inputCard.addView(progress, progressParams);
         progress.setVisibility(View.GONE);
-        status = label("", 13, MUTED, false);
+        dock.addView(progress,new LinearLayout.LayoutParams(-1,dp(7)));
+        status=label("",13,MUTED,false);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        status.setPadding(0, dp(8), 0, 0);
         status.setVisibility(View.GONE);
-        inputCard.addView(status);
-        meter = new WaveMeter(this);
-        inputCard.addView(meter, new LinearLayout.LayoutParams(-1, dp(35)));
-        LinearLayout utilities = row();
-        markButton = button("افزودن نشانک", false, this::addMark);
-        captionButton = button("زیرنویس تمام‌صفحه", false, this::openCaption);
-        new Ui(this).cell(utilities, markButton);
-        new Ui(this).cell(utilities, captionButton);
-        microphoneTools = utilities;
-        inputCard.addView(microphoneTools);
-        space(page, 13);
-
-        LinearLayout result = card();
-        page.addView(result);
-        result.addView(label("متن پیاده‌شده", 17, INK, true));
-        space(result, 7);
-        LinearLayout actions = row();
-        copyButton = button("کپی متن", false);
-        copyButton.setOnClickListener(view -> copyText());
-        actions.addView(copyButton, new LinearLayout.LayoutParams(0, -2, 1));
-        saveButton = button("ذخیرهٔ TXT", false);
-        saveButton.setOnClickListener(view -> openSavePicker());
-        LinearLayout.LayoutParams saveParams = new LinearLayout.LayoutParams(0, -2, 1);
-        saveParams.setMarginStart(dp(7));
-        actions.addView(saveButton, saveParams);
-        result.addView(actions);
-        space(result, 10);
-        output = label("", 16, INK, false);
-        output.setTextSize(getSharedPreferences("studio", MODE_PRIVATE).getInt("textSize", 18));
-        output.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG_RTL);
-        output.setTextAlignment(View.TEXT_ALIGNMENT_TEXT_START);
-        output.setTextIsSelectable(true);
-        output.setLineSpacing(dp(5), 1.08f);
-        result.addView(output, new LinearLayout.LayoutParams(-1, -2));
-        showOutputHint("متن گفتار اینجا نمایش داده می‌شود.");
-
+        dock.addView(status);
+        LinearLayout utilities=row();
+        markButton=button("نشانک",false,this::addMark);
+        captionButton=button("زیرنویس تمام‌صفحه",false,this::openCaption);
+        ui.cell(utilities,markButton);
+        ui.cell(utilities,captionButton);
+        microphoneTools=utilities;
+        dock.addView(utilities);
+        startButton=button("شروع حالت زنده",true,this::toggleCapture);
+        dock.addView(startButton,new LinearLayout.LayoutParams(-1,-2));
+        root.addView(dock);
+        space(root,7);
+        ui.systemBars(this,root);
         setContentView(root);
-        if (Build.VERSION.SDK_INT >= 30) {
-            getWindow().getInsetsController().setSystemBarsAppearance(
-                    android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS |
-                            android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
-                    android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS |
-                            android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
-        }
         refreshControls();
     }
 
-    private void openAudioPicker() {
-        startActivity(new Intent(this, StudioActivity.class).setAction(StudioActivity.PICK_FILES));
-    }
-
-    private void select(Uri uri) {
-        inputMode = MODE_FILE;
-        document = uri;
-        fileName = "فایل صوتی";
-        try (Cursor item = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME},
-                null, null, null)) {
-            if (item != null && item.moveToFirst() && !item.isNull(0)) fileName = item.getString(0);
-        } catch (RuntimeException error) {
-            Log.w("Negaresh", "Document name unavailable", error);
+    private void toggleCapture() {
+        if (active != null) {
+            if (microphoneStop != null) microphoneStop.set(true);
+            else active.set(true);
+            startButton.setEnabled(false);
+            setStatus("در حال نهایی‌کردن…",MUTED);
+        } else if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED) {
+            startTranscription(inputMode);
+        } else {
+            pendingMicMode=inputMode;
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},MICROPHONE_PERMISSION);
         }
-        fileLabel.setText(fileName);
-        transcript.setLength(0);
-        showOutputHint("متن گفتار اینجا نمایش داده می‌شود.");
-        setStatus("", MUTED);
-        refreshControls();
     }
 
     private void startTranscription(int mode) {
-        if (active != null || (mode == MODE_FILE && document == null)) return;
-        final Uri file = document;
+        if (active != null || mode == MODE_FILE) return;
         final String language = extendedLanguage == null ? LANGUAGE_CODES[languageIndex] : extendedLanguage;
         final AtomicBoolean cancelled = new AtomicBoolean();
-        final AtomicBoolean endRecording = mode == MODE_FILE ? null : new AtomicBoolean();
-        Projects.Entry newProject = null;
-        if (mode != MODE_FILE) {
-            try {
+        final AtomicBoolean endRecording = new AtomicBoolean();
+        final Projects.Entry project;
+        try {
+            Projects.Entry newProject;
+
                 newProject = projects.create(mode == MODE_LIVE ? "جلسهٔ زنده" : "ضبط میکروفون");
                 newProject.language = language;
                 android.content.SharedPreferences config = getSharedPreferences("studio", MODE_PRIVATE);
@@ -352,24 +308,22 @@ public final class MainActivity extends Activity {
                 newProject.glossary = config.getString("glossary", "");
                 newProject.state = "running";
                 projects.save(newProject);
-                recentProject = newProject.id;
-            } catch (IOException error) {
-                setStatus("ساخت پروژهٔ میکروفون انجام نشد.", ERROR);
-                return;
-            }
+            recentProject = newProject.id;
+            project = newProject;
+        } catch (IOException error) {
+            setStatus("ساخت پروژهٔ میکروفون انجام نشد.", ERROR);
+            return;
         }
-        final Projects.Entry project = newProject;
         microphoneProject = project;
         if(project != null) activeMicrophoneId = project.id;
         captureSeconds = 0;
         active = cancelled;
         microphoneStop = endRecording;
         if (endRecording != null) getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        transcriptName = mode == MODE_FILE ? fileName : "نگارش-میکروفون";
+        transcriptName = "نگارش-میکروفون";
         transcript.setLength(0);
         tentative = "";
         showOutputHint("متن در طول پردازش اینجا نمایش داده می‌شود.");
-        progressUpdateMillis = 0;
         progress.setIndeterminate(true);
         progress.setVisibility(View.VISIBLE);
         refreshControls();
@@ -378,17 +332,15 @@ public final class MainActivity extends Activity {
             try {
                 Transcriber transcriber = new Transcriber(this);
                 Transcriber.Events events = createEvents(cancelled, project);
-                boolean completed = endRecording == null
-                        ? transcriber.transcribe(file, language, cancelled, events)
-                        : transcriber.transcribeMicrophone(mode == MODE_LIVE, language, project.glossary,
-                                endRecording, cancelled, events, project.keep ? projects.audio(project.id) : null);
+                boolean completed = transcriber.transcribeMicrophone(mode == MODE_LIVE, language, project.glossary,
+                        endRecording, cancelled, events, project.keep ? projects.audio(project.id) : null);
                 runOnUiThread(() -> finishTranscription(cancelled, completed, null));
             } catch (IOException | RuntimeException | LinkageError error) {
                 Log.e("Negaresh", "Transcription failed", error);
                 String message = "خواندن یا تبدیل فایل ممکن نبود. فایل صوتی سالم دیگری انتخاب کنید.";
                 if (error instanceof LinkageError) {
                     message = "موتور تبدیل روی این دستگاه بارگذاری نشد.";
-                } else if (endRecording != null) {
+                } else {
                     message = "ضبط یا تبدیل صدای میکروفون ممکن نبود.";
                 }
                 final String failure = message;
@@ -423,10 +375,11 @@ public final class MainActivity extends Activity {
                 });
             }
 
+            private long lastProgress;
             @Override public void progress(double seconds, double duration) {
                 long now = android.os.SystemClock.uptimeMillis();
-                if (now - progressUpdateMillis < 160) return;
-                progressUpdateMillis = now;
+                if (now - lastProgress < 160) return;
+                lastProgress = now;
                 runOnUiThread(() -> {
                     if (active != job || job.get()) return;
                     if (duration > 0) {
@@ -516,7 +469,13 @@ public final class MainActivity extends Activity {
                     android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
         output.setText(content);
-        if (captionText != null) captionText.setText(content);
+        if (captionText != null) {
+            captionText.setText(content);
+            if (captionText.getParent() instanceof ScrollView) {
+                ScrollView view=(ScrollView)captionText.getParent();
+                view.post(() -> view.fullScroll(View.FOCUS_DOWN));
+            }
+        }
     }
 
     private void finishTranscription(AtomicBoolean job, boolean completed, String error) {
@@ -588,7 +547,6 @@ public final class MainActivity extends Activity {
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         Uri uri = result == RESULT_OK && data != null ? data.getData() : null;
-        if (request == PICK_AUDIO && uri != null) select(uri);
         if (request == SAVE_TEXT) {
             if (uri != null) writeText(uri, exportText);
             exportText = null;
@@ -597,7 +555,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onStop() {
-        if (microphoneStop != null && !microphoneStop.getAndSet(true)) {
+        if (microphoneStop != null && startButton != null && !microphoneStop.getAndSet(true)) {
             startButton.setEnabled(false);
             setStatus("در حال نهایی‌کردن…", MUTED);
         }
@@ -607,6 +565,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         if (active != null) active.set(true);
+        if (caption != null) caption.dismiss();
         if (microphoneProject != null) {
             activeMicrophoneId = null;
             microphoneProject.state = "stopped";
@@ -618,46 +577,43 @@ public final class MainActivity extends Activity {
 
     private void refreshControls() {
         boolean busy = active != null;
-        chooseButton.setEnabled(!busy);
-        fileControls.setVisibility(inputMode == MODE_FILE ? View.VISIBLE : View.GONE);
-        liveLanguageHint.setVisibility(inputMode == MODE_LIVE && languageIndex == 0 && extendedLanguage == null
-                ? View.VISIBLE : View.GONE);
+        boolean live = inputMode == MODE_LIVE;
+        liveLanguageHint.setVisibility(live && languageIndex == 0 && extendedLanguage == null ? View.VISIBLE : View.GONE);
         for (int i = 0; i < sourceButtons.length; ++i) {
             Button button = sourceButtons[i];
             button.setEnabled(!busy);
-            button.setSelected(i == inputMode);
-            styleButton(button, false, i == inputMode);
+            button.setSelected(i+1 == inputMode);
+            styleButton(button, false, button.isSelected());
         }
-        openProject.setEnabled(!busy);
-        openProject.setText(recentProject == null ? "باز کردن فایل" : "باز کردن نتیجه");
+        openProject.setVisibility(recentProject != null && !busy ? View.VISIBLE : View.GONE);
         extendedLanguageButton.setEnabled(!busy);
         extendedLanguageButton.setText(extendedLanguage == null ? "زبان‌های نصب‌شدهٔ دیگر"
                 : ModelPacks.languageName(extendedLanguage));
-        microphoneTools.setVisibility(inputMode != MODE_FILE ? View.VISIBLE : View.GONE);
-        meter.setVisibility(microphoneStop != null ? View.VISIBLE : View.GONE);
-        markButton.setEnabled(microphoneStop != null && !microphoneStop.get());
-        captionButton.setVisibility(inputMode == MODE_LIVE ? View.VISIBLE : View.GONE);
-        captionButton.setEnabled(busy || transcript.length() > 0);
-        startButton.setEnabled(busy || inputMode != MODE_FILE || document != null);
-        if (microphoneStop != null) {
-            startButton.setText(inputMode == MODE_LIVE ? "پایان حالت زنده" : "پایان ضبط و تبدیل");
-            startButton.setEnabled(!microphoneStop.get());
-        } else if (busy) {
-            startButton.setText("توقف پردازش");
-        } else {
-            String[] starts = {"تبدیل به متن", "شروع حالت زنده", "شروع ضبط"};
-            startButton.setText(starts[inputMode]);
-        }
+        boolean capturing = microphoneStop != null;
+        boolean hasText = transcript.length() > 0;
+        microphoneTools.setVisibility(capturing || live && hasText ? View.VISIBLE : View.GONE);
+        meter.setVisibility(capturing ? View.VISIBLE : View.GONE);
+        idleWave.setVisibility(capturing ? View.GONE : View.VISIBLE);
+        captureTitle.setText(live ? "گفتار زنده" : "ضبط با میکروفون");
+        captureHint.setText(live ? "هنگام صحبت، متن را روی صفحه ببین." : "پس از پایان ضبط، متن آماده می‌شود.");
+        markButton.setVisibility(capturing ? View.VISIBLE : View.GONE);
+        markButton.setEnabled(capturing && !microphoneStop.get());
+        captionButton.setVisibility(live ? View.VISIBLE : View.GONE);
+        captionButton.setEnabled(capturing || hasText);
+        startButton.setEnabled(!capturing || !microphoneStop.get());
+        if (capturing) startButton.setText(live ? "پایان حالت زنده" : "پایان ضبط و تبدیل");
+        else if (busy) startButton.setText("توقف پردازش");
+        else startButton.setText(live ? "شروع حالت زنده" : "شروع ضبط");
         styleButton(startButton, true, false);
-        for (int i = 0; i < languageButtons.length; ++i) {
-            Button button = languageButtons[i];
+        for (int i=0;i<languageButtons.length;i++) {
+            Button button=languageButtons[i];
             button.setEnabled(!busy);
-            button.setSelected(i == languageIndex && extendedLanguage == null);
-            styleButton(button, false, button.isSelected());
+            button.setSelected(i==languageIndex && extendedLanguage==null);
+            styleButton(button,false,button.isSelected());
         }
-        boolean canExport = !busy && transcript.length() > 0;
-        copyButton.setEnabled(canExport);
-        saveButton.setEnabled(canExport);
+        copyButton.setEnabled(!busy && hasText);
+        saveButton.setEnabled(!busy && hasText);
+        resultActions.setVisibility(!busy && hasText ? View.VISIBLE : View.GONE);
     }
 
     private Button button(String text, boolean primary, Runnable action) {
@@ -697,7 +653,8 @@ public final class MainActivity extends Activity {
 
     private void showRecentProject() {
         if (recentProject != null) startActivity(new Intent(this, StudioActivity.class)
-                .putExtra(ConversionService.EXTRA_PROJECT, recentProject));
+                .putExtra(ConversionService.EXTRA_PROJECT, recentProject)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP));
     }
 
     private void openCaption() {
@@ -742,7 +699,7 @@ public final class MainActivity extends Activity {
             invalidate();
         }
         @Override protected void onDraw(android.graphics.Canvas canvas) {
-            paint.setColor(0xff1c8a74);
+            paint.setColor(0xff9adebc);
             float spacing=(float)getWidth()/peaks.length;
             float middle=getHeight()/2f;
             paint.setStrokeWidth(Math.max(1,spacing*.46f));

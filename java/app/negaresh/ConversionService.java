@@ -35,17 +35,28 @@ public final class ConversionService extends Service {
         if (id == null || !id.matches("[a-f0-9-]{36}")) return START_NOT_STICKY;
         if (ACTION_STOP.equals(intent.getAction())) {
             AtomicBoolean cancelled = pending.get(id);
-            if (cancelled != null) cancelled.set(true);
+            if (cancelled != null) {
+                cancelled.set(true);
+                update(id, "در حال توقف پردازش…", -1);
+            }
             return START_NOT_STICKY;
         }
         if (pending.containsKey(id)) return START_NOT_STICKY;
-        Notification notification = notification(id, "در صف تبدیل", 0, 0);
-        if (Build.VERSION.SDK_INT >= 35) {
-            startForeground(NOTIFICATION, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING);
-        } else if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(NOTIFICATION, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
-        } else {
-            startForeground(NOTIFICATION, notification);
+        try {
+            Notification notification = notification(id, "در صف تبدیل", 0, 0);
+            if (Build.VERSION.SDK_INT >= 35) {
+                startForeground(NOTIFICATION, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING);
+            } else if (Build.VERSION.SDK_INT >= 29) {
+                startForeground(NOTIFICATION, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+            } else {
+                startForeground(NOTIFICATION, notification);
+            }
+        } catch (RuntimeException error) {
+            Log.w("Negaresh", "Unable to start foreground audio processing", error);
+            release(id);
+            markUnavailable(id, "اندروید اجازهٔ آغاز پردازش پس‌زمینه را نداد. از داخل برنامه دوباره تلاش کن.");
+            if (pending.isEmpty()) stopSelf(startId);
+            return START_NOT_STICKY;
         }
         AtomicBoolean cancelled = new AtomicBoolean();
         reserve(id);
@@ -90,8 +101,26 @@ public final class ConversionService extends Service {
     }
 
     private void update(String id, String message, int percent) {
-        getSystemService(NotificationManager.class).notify(NOTIFICATION,
-                notification(id, message, Math.max(0, percent), percent < 0 ? 0 : 100));
+        try {
+            getSystemService(NotificationManager.class).notify(NOTIFICATION,
+                    notification(id, message, Math.max(0, percent), percent < 0 ? 0 : 100));
+        } catch (RuntimeException error) {
+            Log.w("Negaresh", "Unable to update conversion notification", error);
+        }
+    }
+
+    private void markUnavailable(String id, String detail) {
+        try {
+            Projects projects = new Projects(this);
+            Projects.Entry entry = projects.read(id);
+            entry.state = "error";
+            entry.detail = detail;
+            entry.progress = -1;
+            projects.save(entry);
+        } catch (java.io.IOException error) {
+            Log.w("Negaresh", "Unable to record conversion failure", error);
+        }
+        broadcast(id);
     }
 
     private void broadcast(String id) {
@@ -104,10 +133,14 @@ public final class ConversionService extends Service {
             Projects.Entry entry = projects.read(id);
             if (cancelled.get()) {
                 entry.state = "stopped";
+                entry.detail = "";
+                entry.progress = -1;
                 projects.save(entry);
                 return;
             }
             entry.state = "running";
+            entry.detail = "در حال خواندن فایل…";
+            entry.progress = -1;
             projects.save(entry);
             broadcast(id);
             update(id, "در حال خواندن «" + entry.title + "»", -1);
@@ -117,34 +150,46 @@ public final class ConversionService extends Service {
             final long[] saved = {0};
             final int[] pass = {0};
             Transcriber.Events events = new Transcriber.Events() {
-                @Override public void phase(String message) { update(id, message, -1); }
+                @Override public void phase(String message) {
+                    entry.detail = message;
+                    entry.progress = -1;
+                    checkpoint(true);
+                    update(id, message, -1);
+                }
+
+                private void checkpoint(boolean immediate) {
+                    long now = android.os.SystemClock.uptimeMillis();
+                    if (!immediate && now - saved[0] <= 1500) return;
+                    try {
+                        projects.save(entry);
+                        saved[0] = now;
+                        broadcast(id);
+                    } catch (java.io.IOException error) {
+                        throw new IllegalStateException("Could not save transcript", error);
+                    }
+                }
                 @Override public void progress(double seconds, double duration) {
                     if (duration <= 0) return;
                     int percent = (int) Math.min(99, seconds * (entry.stereo ? 50 : 100) / duration);
                     if (pass[0] == 2) percent += 50;
-                    update(id, "در حال تبدیل «" + entry.title + "»", Math.min(99, percent));
+                    entry.detail = "در حال تبدیل گفتار…";
+                    entry.progress = Math.min(99, percent);
+                    checkpoint(false);
+                    update(id, "در حال تبدیل «" + entry.title + "»", entry.progress);
                 }
                 @Override public void append(String words) {}
                 @Override public void partial(String words) {}
                 @Override public void recordingFinished() {}
                 @Override public void segment(String words, double start, double end) {
                     if (words.isEmpty()) return;
-                    if (first[0]) {
+                    boolean firstSegment = first[0];
+                    if (firstSegment) {
                         first[0] = false;
                         entry.segments.clear();
                     }
                     String speaker = pass[0] == 0 ? "" : "گویندهٔ " + (pass[0] == 1 ? "۱" : "۲");
                     entry.segments.add(new Projects.Segment(words, start, end, speaker));
-                    long now = android.os.SystemClock.uptimeMillis();
-                    if (now - saved[0] > 1500) {
-                        try {
-                            projects.save(entry);
-                            saved[0] = now;
-                            broadcast(id);
-                        } catch (java.io.IOException error) {
-                            throw new IllegalStateException("Could not save transcript", error);
-                        }
-                    }
+                    checkpoint(firstSegment);
                 }
             };
 
@@ -159,9 +204,13 @@ public final class ConversionService extends Service {
                 }
                 if (first[0] && !cancelled.get()) entry.segments.clear();
                 entry.state = cancelled.get() ? "stopped" : "done";
+                entry.detail = "";
+                entry.progress = cancelled.get() ? -1 : 100;
             } catch (Exception | LinkageError error) {
                 Log.w("Negaresh", "Project failed", error);
                 entry.state = cancelled.get() ? "stopped" : "error";
+                entry.detail = cancelled.get() ? "" : errorHint(error, entry.stereo);
+                entry.progress = -1;
             }
             entry.segments.sort((a,b) -> Double.compare(a.start, b.start));
             if (!entry.keep && entry.state.equals("done")) {
@@ -174,11 +223,28 @@ public final class ConversionService extends Service {
             try {
                 Projects.Entry entry = projects.read(id);
                 entry.state = cancelled.get() ? "stopped" : "error";
+                entry.detail = cancelled.get() ? "" : errorHint(error, entry.stereo);
+                entry.progress = -1;
                 projects.save(entry);
             } catch (java.io.IOException ignored) { }
         } finally {
             broadcast(id);
         }
+    }
+
+    private static String errorHint(Throwable error, boolean stereo) {
+        String message = String.valueOf(error.getMessage());
+        if (error instanceof SecurityException || message.contains("Unable to read input")
+                || message.contains("Audio is unavailable") || message.contains("Permission Denial")) {
+            return "دسترسی به فایل از دست رفته است. فایل را دوباره از بخش «باز کردن فایل» انتخاب کن.";
+        }
+        if (stereo && (message.contains("Stereo") || message.contains("channel"))) {
+            return "این فایل دو کانال قابل‌استفاده ندارد. گزینهٔ گوینده‌های چپ و راست را خاموش کن.";
+        }
+        if (message.contains("space") || message.contains("save") || message.contains("directory")) {
+            return "ذخیره انجام نشد. فضای آزاد دستگاه را بررسی کن.";
+        }
+        return "خواندن یا تبدیل این فایل انجام نشد. فرمت، بازه و زبان پروژه را بررسی کن.";
     }
 
     @Override public void onTimeout(int startId, int foregroundServiceType) {

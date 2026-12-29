@@ -13,25 +13,32 @@ final class Ui {
     private static final Map<String, Typeface> FONTS = new HashMap<>();
     final Context context;
     final int paper, panel, ink, muted, line, accent, tint;
+    final boolean dark;
 
     Ui(Context context) {
         this.context = context;
-        boolean dark = context.getSharedPreferences("studio", Context.MODE_PRIVATE)
+        dark = context.getSharedPreferences("studio", Context.MODE_PRIVATE)
                 .getBoolean("dark", false);
-        paper = dark ? 0xff151e1d : 0xfff4f2ed;
-        panel = dark ? 0xff202b29 : 0xfffdfcfa;
-        ink = dark ? 0xfff0f6f3 : 0xff17342f;
+        paper = dark ? 0xff142223 : 0xfff5f3ec;
+        panel = dark ? 0xff1b2c2d : 0xfffefdf8;
+        ink = dark ? 0xfff0f6f3 : 0xff173e37;
         muted = dark ? 0xffb5c6bf : 0xff536861;
         line = dark ? 0xff40534d : 0xffdbe3dc;
         accent = dark ? 0xff8bd6b9 : 0xff126757;
-        tint = dark ? 0xff304a42 : 0xffdeefe5;
+        tint = dark ? 0xff304a42 : 0xffe4efe4;
     }
 
     static Typeface font(Context context, String weight) {
         synchronized (FONTS) {
             Typeface existing = FONTS.get(weight);
             if (existing != null) return existing;
-            Typeface font = Typeface.createFromAsset(context.getAssets(), "fonts/Vazirmatn-" + weight + ".ttf");
+            Typeface font;
+            try {
+                font = Typeface.createFromAsset(context.getAssets(), "fonts/Vazirmatn-" + weight + ".ttf");
+            } catch (RuntimeException error) {
+                android.util.Log.w("Negaresh", "Bundled font unavailable", error);
+                font = Typeface.create("sans-serif", "Regular".equals(weight) ? Typeface.NORMAL : Typeface.BOLD);
+            }
             FONTS.put(weight, font);
             return font;
         }
@@ -83,7 +90,7 @@ final class Ui {
         button.setMinimumHeight(dp(46));
         button.setPadding(dp(7), dp(5), dp(7), dp(5));
         button.setTypeface(font(context, "Medium"));
-        button.setTextColor(primary ? (paper == 0xff151e1d ? 0xff142822 : 0xffffffff) : accent);
+        button.setTextColor(primary ? (paper == 0xff142223 ? 0xff142822 : 0xffffffff) : accent);
         button.setStateListAnimator(null);
         button.setBackground(new android.graphics.drawable.RippleDrawable(
                 android.content.res.ColorStateList.valueOf(0x230f765b),
@@ -107,6 +114,68 @@ final class Ui {
         input.setHint(hint);
         input.setText(value);
         return input;
+    }
+
+    TextView action(String text, int color, int fill, Runnable run) {
+        TextView view = label(text, 14, color, true);
+        view.setGravity(android.view.Gravity.CENTER);
+        view.setMinHeight(dp(48));
+        view.setPadding(dp(10), dp(8), dp(10), dp(8));
+        view.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x260d5b46), background(fill, 0, 13), null));
+        view.setFocusable(true);
+        view.setOnClickListener(v -> run.run());
+        return view;
+    }
+
+    View tab(String name, Symbol.Shape icon, boolean active, Runnable run) {
+        LinearLayout tab = column();
+        tab.setGravity(android.view.Gravity.CENTER);
+        tab.setPadding(dp(4), dp(6), dp(4), dp(6));
+        tab.setMinimumHeight(dp(62));
+        Symbol glyph = new Symbol(context, icon, active ? accent : muted);
+        glyph.setBackground(background(active ? tint : panel, 0, 13));
+        tab.addView(glyph, new LinearLayout.LayoutParams(dp(45), dp(27)));
+        TextView caption = label(name, 11, active ? accent : muted, active);
+        caption.setGravity(android.view.Gravity.CENTER);
+        tab.addView(caption);
+        tab.setContentDescription(name);
+        tab.setSelected(active);
+        tab.setFocusable(true);
+        tab.setOnClickListener(view -> run.run());
+        tab.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x200f6047), background(panel, 0, 15), null));
+        return tab;
+    }
+
+    void systemBars(android.app.Activity activity, View root) {
+        android.view.Window window = activity.getWindow();
+        window.setStatusBarColor(paper);
+        window.setNavigationBarColor(paper);
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            window.setDecorFitsSystemWindows(false);
+            final int start = root.getPaddingLeft(), top = root.getPaddingTop();
+            final int end = root.getPaddingRight(), bottom = root.getPaddingBottom();
+            root.setOnApplyWindowInsetsListener((view, insets) -> {
+                android.graphics.Insets edge = insets.getInsets(android.view.WindowInsets.Type.systemBars()
+                        | android.view.WindowInsets.Type.displayCutout());
+                view.setPadding(start + edge.left, top + edge.top, end + edge.right, bottom + edge.bottom);
+                return insets;
+            });
+            root.post(() -> {
+                android.view.WindowInsetsController controller = window.getInsetsController();
+                if (controller != null) {
+                    int flags = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                            | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                    controller.setSystemBarsAppearance(dark ? 0 : flags, flags);
+                }
+                root.requestApplyInsets();
+            });
+        } else {
+            int flags = android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            if (android.os.Build.VERSION.SDK_INT >= 26) flags |= android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            window.getDecorView().setSystemUiVisibility(dark ? 0 : flags);
+        }
     }
 
     void gap(LinearLayout parent, int size) {

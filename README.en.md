@@ -13,10 +13,13 @@ Android 7.0+ · ARM64 and x86_64
 Negaresh uses TinyASR for on-device live, recorded, and imported audio transcription. Persian and English are bundled. Additional official language packs can be downloaded or imported and selected for automatic recognition.
 
 <p align="center">
-  <img src="docs/screenshots/negaresh-android.png" alt="Negaresh on Android" width="360">
+  <img src="docs/screenshots/negaresh-android.png" alt="Negaresh home screen" width="300">
+  <img src="docs/screenshots/negaresh-microphone.png" alt="Negaresh microphone screen" width="300">
 </p>
 
 ## Workflow
+
+The home screen offers separate actions for live speech, recording, and opening a file. Recent projects appear below the actions. Use the bottom navigation for Home, Projects, and Settings.
 
 - Start live transcription or record speech for a final pass. The microphone view offers full-screen captions and bookmarks.
 - Open or share one or more audio or video files. The Android foreground queue shows progress and supports cancellation. Partial text is saved locally so it remains available if a job stops.

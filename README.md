@@ -19,10 +19,13 @@
 ## نمای برنامه
 
 <p align="center">
-  <img src="docs/screenshots/negaresh-android.png" alt="رابط برنامهٔ نگارش در اندروید" width="360">
+  <img src="docs/screenshots/negaresh-android.png" alt="خانهٔ جدید نگارش" width="300">
+  <img src="docs/screenshots/negaresh-microphone.png" alt="صفحهٔ اختصاصی میکروفون نگارش" width="300">
 </p>
 
 ## شروع سریع
+
+در صفحهٔ خانه، گفتار زنده، باز کردن فایل یا ضبط صدا را انتخاب کن. پروژه‌های اخیر پایین همین صفحه‌اند و نوار پایین به خانه، پروژه‌ها و تنظیمات دسترسی می‌دهد.
 
 | کار | مسیر |
 | ---: | ---: |
