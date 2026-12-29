@@ -23,7 +23,7 @@ import java.util.function.Consumer;
 
 public final class StudioActivity extends Activity {
     static final String PICK_FILES = "app.negaresh.PICK_FILES";
-    private static final int FILES=31, LOAD=32, SAVE=33, PACK=34, LIVE=35;
+    private static final int FILES=31, LOAD=32, SAVE=33, PACK=34, LIVE=35, VIDEO_PICK=36, VIDEO_SAVE=37;
     private final Handler uiThread = new Handler(Looper.getMainLooper());
     private final ExecutorService tasks = Executors.newSingleThreadExecutor();
     private Projects projects;
@@ -57,10 +57,24 @@ public final class StudioActivity extends Activity {
     private double loopEnd;
     private float speed = 1;
     private int textSize = 18;
+    private int settingsBack = 3;
+    private String settingsOpen;
+    private Uri videoUri;
+    private String videoName = "";
+    private String videoSource = "auto";
+    private String videoTarget = TranslationModels.PERSIAN;
+    private boolean videoTranslate;
+    private Button videoPicker, videoStart, videoStop, videoOutput;
+    private ProgressBar videoProgress;
+    private TextView videoStatus;
 
     private final Runnable saveTask = this::persist;
     private final BroadcastReceiver projectUpdates = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
+            if (VideoSubtitleService.UPDATE.equals(intent.getAction())) {
+                refreshVideo();
+                return;
+            }
             String changed = intent.getStringExtra(ConversionService.EXTRA_PROJECT);
             if (tab == 0) refreshLibrary();
             if (tab == 3) refreshRecent();
@@ -74,16 +88,27 @@ public final class StudioActivity extends Activity {
         packs = new ModelPacks(this);
         textSize = preferences().getInt("textSize", 18);
         IntentFilter updates = new IntentFilter(ConversionService.ACTION_UPDATE);
+        updates.addAction(VideoSubtitleService.UPDATE);
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(projectUpdates, updates, Context.RECEIVER_NOT_EXPORTED);
         else registerReceiver(projectUpdates, updates);
         changesListening = true;
         reconcile();
+        if (saved != null) {
+            videoUri = saved.getParcelable("videoUri");
+            videoName = saved.getString("videoName", "");
+            videoSource = saved.getString("videoSource", "auto");
+            videoTarget = saved.getString("videoTarget", TranslationModels.PERSIAN);
+            videoTranslate = saved.getBoolean("videoTranslate");
+            settingsBack = saved.getInt("settingsBack", 3);
+            settingsOpen = saved.getString("settingsOpen");
+        }
         if (saved != null && saved.getString("project") != null) {
             timing = saved.getBoolean("timing");
             showProject(saved.getString("project"));
         }
         else if (saved != null && saved.getInt("tab") == 0) showLibrary();
-        else if (saved != null && saved.getInt("tab") == 2) showSettings();
+        else if (saved != null && saved.getInt("tab") == 2) { tab = 2; showSettings(); }
+        else if (saved != null && saved.getInt("tab") == 4) showVideo();
         else showHome();
         if (saved == null) {
             handle(getIntent());
@@ -99,6 +124,13 @@ public final class StudioActivity extends Activity {
         persist();
         state.putInt("tab", tab);
         state.putBoolean("timing", timing);
+        state.putParcelable("videoUri", videoUri);
+        state.putString("videoName", videoName);
+        state.putString("videoSource", videoSource);
+        state.putString("videoTarget", videoTarget);
+        state.putBoolean("videoTranslate", videoTranslate);
+        state.putInt("settingsBack", settingsBack);
+        state.putString("settingsOpen", settingsOpen);
         if (entry != null) state.putString("project", entry.id);
         if (importing != null) state.putString("pack", importing.id);
         if (exportEntry != null) {
@@ -124,6 +156,7 @@ public final class StudioActivity extends Activity {
         super.onResume();
         if (tab == 3 && recent != null) refreshRecent();
         if (tab == 2) showSettings();
+        if (tab == 4) refreshVideo();
         if (tab == 0 && list != null) refreshLibrary();
     }
 
@@ -135,7 +168,9 @@ public final class StudioActivity extends Activity {
 
     private void handle(Intent intent) {
         String project = intent.getStringExtra(ConversionService.EXTRA_PROJECT);
-        if (intent.getBooleanExtra("settings",false)) {
+        if (intent.getBooleanExtra(VideoSubtitleService.OPEN_TAB, false)) {
+            showVideo();
+        } else if (intent.getBooleanExtra("settings",false)) {
             showSettings();
         } else if (project != null) {
             showProject(project);
@@ -170,6 +205,7 @@ public final class StudioActivity extends Activity {
         header.setMinimumHeight(ui.dp(64));
         if (tab == 1) header.addView(iconButton(Symbol.Shape.BACK,
                 timing ? "بازگشت به متن" : "بازگشت به متن‌ها", this::onBackPressed));
+        if (tab == 2) header.addView(iconButton(Symbol.Shape.BACK, "بازگشت", this::onBackPressed));
         LinearLayout heading = ui.column();
         TextView name = ui.label(title, tab == 3 ? 23 : 21, ui.ink, true);
         name.setMaxLines(1);
@@ -177,7 +213,7 @@ public final class StudioActivity extends Activity {
         heading.addView(name);
         if (!subtitle.isEmpty()) heading.addView(ui.label(subtitle,12,ui.muted,false));
         header.addView(heading,new LinearLayout.LayoutParams(0,-2,1));
-        if (tab == 3) header.addView(iconButton(Symbol.Shape.SETTINGS, "تنظیمات", this::showSettings));
+        if (tab != 2) header.addView(iconButton(Symbol.Shape.SETTINGS, "تنظیمات", this::showSettings));
         if (tab == 1 && !isBusy(entry)) header.addView(iconButton(Symbol.Shape.MORE, "گزینه‌های متن", this::projectOptions));
         root.addView(header);
         ui.gap(root, 11);
@@ -195,7 +231,7 @@ public final class StudioActivity extends Activity {
             LinearLayout navigation = ui.row();
             ui.cell(navigation, ui.tab("خانه", Symbol.Shape.HOME, tab == 3, this::showHome));
             ui.cell(navigation, ui.tab("متن‌ها", Symbol.Shape.DOCUMENT, tab == 0, this::showLibrary));
-            ui.cell(navigation, ui.tab("تنظیمات", Symbol.Shape.SETTINGS, tab == 2, this::showSettings));
+            ui.cell(navigation, ui.tab("زیرنویس ویدیو", Symbol.Shape.VIDEO, tab == 4, this::showVideo));
             root.addView(navigation);
             ui.gap(root, 5);
         }
@@ -1070,14 +1106,198 @@ public final class StudioActivity extends Activity {
         }).show();
     }
 
-    private void showSettings() {
+    private void showVideo() {
         persist();
         releasePlayer();
-        tab=2;
-        entry=null;
+        entry = null;
+        tab = 4;
+        frame("زیرنویس ویدیو", "");
+        LinearLayout form = ui.card();
+        TextView input = ui.label(videoUri == null ? "یک ویدیو انتخاب کن" : videoName, 17, ui.ink, true);
+        input.setMaxLines(2);
+        form.addView(input);
+        ui.gap(form, 6);
+        videoPicker = ui.button("انتخاب ویدیو", false, () -> {
+            try { pick(VIDEO_PICK, "video/*", false); }
+            catch (RuntimeException error) { toast("فایل‌خوان اندروید در دسترس نیست."); }
+        });
+        form.addView(videoPicker);
+        ui.gap(form, 14);
+        form.addView(ui.label("متن زیرنویس", 15, ui.ink, true));
+        LinearLayout modes = ui.row();
+        ui.cell(modes, ui.button("زبان اصلی", !videoTranslate, () -> setVideoMode(false)));
+        ui.cell(modes, ui.button("ترجمه", videoTranslate, () -> setVideoMode(true)));
+        form.addView(modes);
+        ui.gap(form, 8);
+        form.addView(ui.button("زبان گفتار · " + ModelPacks.languageName(videoSource), false, this::chooseVideoSource));
+        if (videoTranslate) {
+            ui.gap(form, 5);
+            form.addView(ui.button("زبان زیرنویس · " + TranslationModels.label(videoTarget), false, () ->
+                    chooseTranslationLanguage("زبان زیرنویس", videoTarget, code -> {
+                        videoTarget = code;
+                        showVideo();
+                    })));
+        }
+        content.addView(form);
+        ui.gap(content, 12);
+        videoStart = ui.button("ساخت ویدیوی زیرنویس‌شده", true, this::startVideo);
+        content.addView(videoStart);
+        if (videoTranslate) {
+            ui.gap(content, 5);
+            content.addView(ui.label("مدل ترجمه در صورت نیاز یک‌بار دانلود می‌شود.", 12, ui.muted, false));
+        }
+        ui.gap(content, 10);
+        videoStatus = ui.label("", 14, ui.ink, false);
+        videoStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        content.addView(videoStatus);
+        videoProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        content.addView(videoProgress, new LinearLayout.LayoutParams(-1, ui.dp(8)));
+        videoStop = ui.button("توقف ساخت", false, () -> startService(
+                new Intent(this, VideoSubtitleService.class).setAction(VideoSubtitleService.STOP)));
+        content.addView(videoStop);
+        ui.gap(content, 6);
+        videoOutput = ui.button("ذخیرهٔ آخرین ویدیوی آماده · MP4", true, this::saveVideoPicker);
+        content.addView(videoOutput);
+        refreshVideo();
+    }
+
+    private void setVideoMode(boolean translate) {
+        if (VideoSubtitleService.state().busy) return;
+        videoTranslate = translate;
+        if (translate && TranslationModels.language(videoSource) == null) videoSource = "en";
+        showVideo();
+    }
+
+    private void chooseVideoSource() {
+        if (VideoSubtitleService.state().busy) return;
+        try {
+            List<String> choices = new ArrayList<>();
+            for (String code : packs.languages()) {
+                if (!videoTranslate || TranslationModels.language(code) != null) choices.add(code);
+            }
+            String[] labels = new String[choices.size()];
+            for (int i = 0; i < labels.length; i++) labels[i] = ModelPacks.languageName(choices.get(i));
+            new AlertDialog.Builder(this).setTitle("زبان گفتار").setSingleChoiceItems(labels,
+                    choices.indexOf(videoSource), (dialog, option) -> {
+                        dialog.dismiss();
+                        videoSource = choices.get(option);
+                        showVideo();
+                    }).show();
+        } catch (IOException error) { toast("فهرست مدل‌های گفتار در دسترس نیست."); }
+    }
+
+    private void chooseTranslationLanguage(String title, String current, Consumer<String> select) {
+        if (tab == 4 && VideoSubtitleService.state().busy) return;
+        List<String> codes = new TranslationModels().languages;
+        String[] names = new String[codes.size()];
+        for (int i = 0; i < names.length; i++) names[i] = TranslationModels.label(codes.get(i));
+        new AlertDialog.Builder(this).setTitle(title).setSingleChoiceItems(names, codes.indexOf(current),
+                (dialog, option) -> {
+                    dialog.dismiss();
+                    select.accept(codes.get(option));
+                }).show();
+    }
+
+    private void refreshVideo() {
+        if (tab != 4 || videoStatus == null) return;
+        VideoSubtitleService.State state = VideoSubtitleService.state();
+        videoStatus.setText(state.message);
+        videoStatus.setVisibility(state.message.isEmpty() ? View.GONE : View.VISIBLE);
+        videoProgress.setVisibility(state.busy ? View.VISIBLE : View.GONE);
+        videoProgress.setIndeterminate(state.progress < 0);
+        if (state.progress >= 0) videoProgress.setProgress(state.progress);
+        videoStart.setEnabled(videoUri != null && !state.busy);
+        videoPicker.setEnabled(!state.busy);
+        videoStop.setVisibility(state.busy ? View.VISIBLE : View.GONE);
+        videoOutput.setVisibility(!state.busy && VideoSubtitleService.output(this).isFile() ? View.VISIBLE : View.GONE);
+    }
+
+    private void startVideo() {
+        if (videoUri == null || VideoSubtitleService.state().busy) return;
+        if (videoTranslate && videoTarget.equals(TranslationModels.language(videoSource))) {
+            toast("زبان ترجمه را متفاوت از زبان گفتار انتخاب کن.");
+            return;
+        }
+        Intent job = new Intent(this, VideoSubtitleService.class).setData(videoUri)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                .putExtra(VideoSubtitleService.SOURCE, videoSource).putExtra(VideoSubtitleService.TITLE, videoName);
+        if (videoTranslate) job.putExtra(VideoSubtitleService.TARGET, videoTarget);
+        try {
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(job);
+            else startService(job);
+            videoStart.setEnabled(false);
+        } catch (RuntimeException error) {
+            toast("آغاز ساخت ویدیو ممکن نبود.");
+        }
+    }
+
+    private void saveVideoPicker() {
+        String name = VideoSubtitleService.name(this)
+                .replace('\\', '-').replaceAll("[/:*?\"<>|]", "-").replaceFirst("\\.[^.]+$", "");
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("video/mp4").putExtra(Intent.EXTRA_TITLE, name + "-زیرنویس.mp4");
+        try { startActivityForResult(intent, VIDEO_SAVE); }
+        catch (RuntimeException error) { toast("انتخاب مقصد ذخیره ممکن نبود."); }
+    }
+
+    private void saveVideo(Uri destination) {
+        tasks.execute(() -> {
+            try (InputStream input = new FileInputStream(VideoSubtitleService.output(this));
+                 OutputStream output = getContentResolver().openOutputStream(destination, "wt")) {
+                if (output == null) throw new IOException("Missing destination");
+                ModelPacks.copy(input, output, Long.MAX_VALUE);
+                runOnUiThread(() -> toast("ویدیو ذخیره شد."));
+            } catch (IOException | RuntimeException error) {
+                runOnUiThread(() -> toast("ذخیرهٔ ویدیو انجام نشد."));
+            }
+        });
+    }
+
+    private void showSettings() {
+        if (tab != 2) settingsBack = tab;
+        persist();
+        releasePlayer();
+        tab = 2;
+        entry = null;
         frame("تنظیمات", "");
-        LinearLayout dictation = ui.card();
-        dictation.addView(ui.label("تایپ صوتی در برنامه‌های دیگر", 17, ui.ink, true));
+
+        LinearLayout sound = settingsGroup("مدل صدا");
+        sound.addView(ui.label("TinyASR · فارسی و انگلیسی داخل برنامه", 14, ui.muted, false));
+        CheckBox keep = checkbox("نگهداری صدا به‌صورت پیش‌فرض", preferences().getBoolean("keep", true));
+        keep.setOnCheckedChangeListener((button, checked) -> preferences().edit().putBoolean("keep", checked).apply());
+        sound.addView(keep);
+        sound.addView(ui.button("قالب و واژه‌نامه", false, this::templates));
+        ui.gap(sound, 8);
+        EditText search = ui.field("", "جست‌وجوی بستهٔ مدل گفتار", false);
+        sound.addView(search);
+        ui.gap(sound, 7);
+        LinearLayout available = ui.column();
+        sound.addView(available);
+        listen(search, value -> renderPacks(available, value));
+        renderPacks(available, "");
+
+        LinearLayout ocr = settingsGroup("مدل OCR");
+        ocr.addView(ui.label("مدل خط‌خوان K8، تشخیص خط و بازخوانی اعداد داخل APK آماده‌اند.",
+                14, ui.muted, false));
+        ui.gap(ocr, 7);
+        ocr.addView(ui.button("خواندن عکس و PDF", false,
+                () -> startActivity(new Intent(this, OcrActivity.class))));
+
+        LinearLayout translation = settingsGroup("مدل ترجمه");
+        translation.addView(ui.label("Google ML Kit · ترجمهٔ آفلاین پس از دریافت مدل زبان", 14, ui.muted, false));
+        CheckBox wifi = checkbox("دریافت مدل ترجمه فقط با وای‌فای", preferences().getBoolean("translationWifi", false));
+        wifi.setOnCheckedChangeListener((button, checked) -> preferences().edit().putBoolean("translationWifi", checked).apply());
+        translation.addView(wifi);
+        translation.addView(ui.button("مدیریت مدل‌های ترجمه", false, () -> TranslationModelDialog.show(this)));
+
+        LinearLayout appearance = settingsGroup("ظاهر و دسترسی");
+        CheckBox dark = checkbox("ظاهر تیره", preferences().getBoolean("dark", false));
+        dark.setOnCheckedChangeListener((button, checked) -> {
+            preferences().edit().putBoolean("dark", checked).apply();
+            showSettings();
+        });
+        appearance.addView(dark);
+        appearance.addView(ui.button("اندازهٔ متن · " + textSize, false, this::chooseTextSize));
         boolean enabled = preferences().getBoolean(DictationSetup.ENABLED, false);
         boolean ready = DictationSetup.microphone(this) && DictationSetup.accessibility(this)
                 && android.provider.Settings.canDrawOverlays(this);
@@ -1087,37 +1307,29 @@ public final class StudioActivity extends Activity {
                 preferences().edit().putBoolean(DictationSetup.ENABLED, checked).apply();
                 showSettings();
             });
-            dictation.addView(bubble);
+            appearance.addView(bubble);
         }
-        dictation.addView(ui.button(enabled && ready ? "آزمایش و دسترسی‌ها" : "راه‌اندازی دکمهٔ شناور",
+        ui.gap(appearance, 7);
+        appearance.addView(ui.button(enabled && ready ? "آزمایش و دسترسی‌ها" : "راه‌اندازی دکمهٔ شناور",
                 false, this::openDictationSetup));
-        content.addView(dictation);
-        ui.gap(content, 12);
-        LinearLayout options=ui.card();
-        CheckBox dark=checkbox("ظاهر تیره", preferences().getBoolean("dark",false));
-        dark.setOnCheckedChangeListener((button,checked)->{
-            preferences().edit().putBoolean("dark",checked).apply();
+    }
+
+    private LinearLayout settingsGroup(String name) {
+        LinearLayout box = ui.card();
+        LinearLayout body = ui.column();
+        body.setVisibility(name.equals(settingsOpen) ? View.VISIBLE : View.GONE);
+        Button heading = ui.button(name + (name.equals(settingsOpen) ? "  ▾" : "  ‹"), false, () -> {
+            settingsOpen = name.equals(settingsOpen) ? null : name;
             showSettings();
         });
-        CheckBox keep=checkbox("نگهداری صدا به‌صورت پیش‌فرض",preferences().getBoolean("keep",true));
-        keep.setOnCheckedChangeListener((button,checked)->preferences().edit().putBoolean("keep",checked).apply());
-        options.addView(dark);
-        options.addView(keep);
-        LinearLayout typography=ui.row();
-        ui.cell(typography,ui.button("اندازهٔ متن · "+textSize,false,this::chooseTextSize));
-        ui.cell(typography,ui.button("قالب و واژه‌نامه",false,this::templates));
-        options.addView(typography);
-        content.addView(options);
-        ui.gap(content,12);
-        content.addView(ui.label("فارسی و English همراه برنامه",16,ui.ink,true));
-        EditText search=ui.field("","جست‌وجوی زبان یا کد",false);
-        ui.gap(content,7);
-        content.addView(search);
-        ui.gap(content,7);
-        LinearLayout available=ui.column();
-        content.addView(available);
-        listen(search, value->renderPacks(available,value));
-        renderPacks(available,"");
+        heading.setGravity(android.view.Gravity.START | android.view.Gravity.CENTER_VERTICAL);
+        heading.setPadding(ui.dp(12), 0, ui.dp(12), 0);
+        heading.setTextSize(17);
+        box.addView(heading);
+        box.addView(body);
+        content.addView(box);
+        ui.gap(content, 10);
+        return body;
     }
 
     private void chooseTextSize() {
@@ -1235,6 +1447,19 @@ public final class StudioActivity extends Activity {
         super.onActivityResult(request,result,data);
         if(result!=RESULT_OK || data==null)return;
         Uri uri=data.getData();
+        if (request == VIDEO_PICK && uri != null && "content".equals(uri.getScheme())) {
+            videoUri = uri;
+            videoName = displayName(uri);
+            try {
+                getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch (SecurityException ignored) {}
+            showVideo();
+            return;
+        }
+        if (request == VIDEO_SAVE && uri != null) {
+            saveVideo(uri);
+            return;
+        }
         if(request==FILES){ List<Uri> files=collect(data);if(!files.isEmpty())intake(files); }
         if(request==PACK && uri!=null && importing!=null){installPack(importing,uri);importing=null;}
         if(request==LOAD && uri!=null){
@@ -1276,6 +1501,8 @@ public final class StudioActivity extends Activity {
     @Override public void onBackPressed() {
         if (tab == 1 && timing) toggleTiming();
         else if (tab == 1) showLibrary();
+        else if (tab == 2 && settingsBack == 4) showVideo();
+        else if (tab == 2 && (settingsBack == 0 || settingsBack == 1)) showLibrary();
         else if(tab!=3) showHome();
         else super.onBackPressed();
     }

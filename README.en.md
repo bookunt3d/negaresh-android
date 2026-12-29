@@ -38,9 +38,15 @@ On Android 12+, enable the Negaresh accessibility service and add **Screen text*
 
 Khatkhan K8, PP-OCRv6 Small, the number model, and the OCR runtime are bundled and run locally. Recognition is intended for printed Persian and requires a current Android System WebView. [Khatkhan](https://github.com/RezaRoustaei/khatkhan)
 
+## Video subtitles and model settings
+
+Open **Video subtitles** from the bottom navigation, choose a video, and select the original speech or a translation. For translation, select the spoken and output languages. The default target is Persian. When processing finishes, save the MP4. The captions are rendered over the image with Vazirmatn.
+
+Use the top Settings menu to manage audio, OCR, and translation models separately. Google ML Kit downloads any required translation models once and then translates on the device.
+
 ## Build from source
 
-Use the complete source bundle from the release page. Requirements are Linux x86_64, JDK 17+, Rust, Python 3, GNU Make, Zip, Android platform 35, Build Tools 35.0.0, and NDK 28.2.13676358. Set `JAVA_HOME` and `ANDROID_SDK_ROOT`. [Source bundle](https://github.com/bookunt3d/negaresh-android/releases/latest/download/Negaresh-source.tar.gz)
+Use the complete source bundle from the release page. Requirements are Linux x86_64, JDK 17+, Rust, Python 3, GNU Make, Gradle 8.11.1, Android platform 35, Build Tools 35.0.0, and NDK 28.2.13676358. Set `JAVA_HOME` and `ANDROID_SDK_ROOT`. Gradle resolves ML Kit and Media3 from Maven on the first build. [Source bundle](https://github.com/bookunt3d/negaresh-android/releases/latest/download/Negaresh-source.tar.gz)
 
 ```bash
 rustup target add aarch64-linux-android x86_64-linux-android

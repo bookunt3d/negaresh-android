@@ -14,3 +14,8 @@ Negaresh is licensed under the GNU General Public License, version 3 or later.
 - **Khatkhan v1.0.0**, including the browser reader, the Khatkhan K8 recognizer, the PP-OCRv6 Small detector and the number recognition model, is distributed under Apache 2.0. The browser reader files are unmodified. Negaresh provides the Android and worker integration. [Khatkhan source and attribution](https://github.com/RezaRoustaei/khatkhan/tree/v1.0.0) · [Apache 2.0 license](licenses/Khatkhan-Apache-2.0.txt) · [Khatkhan notice](licenses/Khatkhan-NOTICE.txt)
 - **Khatkhan's lexicon and word counts** are derived from [Persian Wikipedia](https://fa.wikipedia.org/) and are included as provided under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). [Distribution details](https://github.com/RezaRoustaei/khatkhan/releases/tag/v1.0.0)
 - **ONNX Runtime Web 1.31.1** is distributed under MIT with its third-party notices, and **bidi-js 1.0.3** under MIT. License and notice files are included in the APK's OCR assets. [ONNX Runtime](https://github.com/microsoft/onnxruntime/tree/v1.31.1) · [bidi-js](https://github.com/lojjic/bidi-js)
+
+## Video and translation dependencies
+
+- AndroidX Media3 1.5.1 provides the MP4 video transformation and overlay pipeline under Apache 2.0. [AndroidX Media3](https://github.com/androidx/media/tree/1.5.1)
+- Google ML Kit Translate 17.0.3 provides on-device text translation. The model downloads are managed by Google's SDK. [Google ML Kit Terms](https://developers.google.com/ml-kit/terms)

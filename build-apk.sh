@@ -10,12 +10,9 @@ cd "$(dirname "$0")"
 : "${MODELS_DIR:?Set MODELS_DIR to the official compressed en-fa, Silero VAD and TinyLID assets}"
 
 export PATH="$JAVA_HOME/bin:$PATH"
-android="$ANDROID_SDK_ROOT/platforms/android-35/android.jar"
 tools="$ANDROID_SDK_ROOT/build-tools/35.0.0"
 
-# Java outputs must be rebuilt after classes or anonymous callbacks are removed.
-rm -rf -- build/classes build/dex build/generated
-mkdir -p build/{classes,dex,generated,package/assets}
+mkdir -p build/package/assets
 for file in en-fa.tzf.gz silero_vad.onnx.gz tinylid.bin.gz; do
     gzip -t "$MODELS_DIR/$file"
     cp "$MODELS_DIR/$file" "build/package/assets/$file"
@@ -29,24 +26,15 @@ cp NOTICE.md build/package/assets/NOTICE.md
 cp -R assets/. build/package/assets/
 python3 prepare-ocr.py "$OCR_DIR" build/package/assets/ocr
 
-"$tools/aapt2" compile --dir res -o build/resources.zip
-"$tools/aapt2" link -I "$android" --manifest AndroidManifest.xml \
-    --java build/generated -A build/package/assets -0 gz -o build/base.apk build/resources.zip
-mapfile -t sources < <(find java build/generated -name '*.java' | sort)
-javac -encoding UTF-8 --release 8 -classpath "$android" -d build/classes "${sources[@]}"
-jar cf build/classes.jar -C build/classes .
-"$tools/d8" --release --min-api 24 --lib "$android" --output build/dex build/classes.jar
-cp build/dex/classes.dex build/package/
 for abi in arm64-v8a x86_64; do
     ./build-native.sh "$abi"
 done
 
-cp build/base.apk build/unsigned.apk
-(
-    cd build/package
-    zip -q -0 ../unsigned.apk classes.dex lib/arm64-v8a/libnegaresh.so lib/x86_64/libnegaresh.so
-)
-"$tools/zipalign" -P 16 -f 4 build/unsigned.apk build/aligned.apk
+android_build_dir="${ANDROID_BUILD_DIR:-build/android}"
+"${GRADLE:-gradle}" --no-daemon "-PandroidBuildDir=$android_build_dir" assembleRelease
+unsigned=$(find "$android_build_dir/outputs/apk/release" -maxdepth 1 -name '*-unsigned.apk' -print -quit)
+test -n "$unsigned"
+"$tools/zipalign" -P 16 -f 4 "$unsigned" build/aligned.apk
 
 if [[ -z "${APK_KEYSTORE:-}" ]]; then
     APK_KEYSTORE="$PWD/build/local-signing.p12"
