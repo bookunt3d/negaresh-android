@@ -14,8 +14,9 @@ typedef struct {
 static bool is_cancelled(void *context) {
     Listener *listener = context;
     JNIEnv *env = listener->env;
-    return (*env)->ExceptionCheck(env) ||
-           (*env)->CallBooleanMethod(env, listener->listener, listener->cancelled);
+    if ((*env)->ExceptionCheck(env)) return true;
+    jboolean stopped = (*env)->CallBooleanMethod(env, listener->listener, listener->cancelled);
+    return (*env)->ExceptionCheck(env) || stopped;
 }
 
 static bool send_words(void *context, const char *json) {
@@ -29,14 +30,16 @@ static bool send_words(void *context, const char *json) {
     if (!(*env)->ExceptionCheck(env)) {
         (*env)->CallVoidMethod(env, listener->listener, listener->words, bytes);
     }
+    bool failed = (*env)->ExceptionCheck(env);
     (*env)->DeleteLocalRef(env, bytes);
-    return !is_cancelled(context);
+    return !failed && !is_cancelled(context);
 }
 
 static void send_progress(void *context, double seconds, double duration) {
     Listener *listener = context;
     JNIEnv *env = listener->env;
     (*env)->CallVoidMethod(env, listener->listener, listener->progress, seconds, duration);
+    (*env)->ExceptionCheck(env);
 }
 
 JNIEXPORT jint JNICALL Java_app_negaresh_Transcriber_runNative(
@@ -44,6 +47,7 @@ JNIEXPORT jint JNICALL Java_app_negaresh_Transcriber_runNative(
         jstring language, jobject callback) {
     (void)unused;
     jclass type = (*env)->GetObjectClass(env, callback);
+    if (!type) return RECOGNITION_ERROR;
     Listener listener = {.env = env, .listener = callback};
     listener.cancelled = (*env)->GetMethodID(env, type, "isCancelled", "()Z");
     if (!listener.cancelled) return RECOGNITION_ERROR;
