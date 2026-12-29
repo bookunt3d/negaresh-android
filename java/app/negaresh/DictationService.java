@@ -3,6 +3,7 @@ package app.negaresh;
 import android.accessibilityservice.AccessibilityService;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
@@ -14,6 +15,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.text.InputType;
+import android.view.Display;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -41,6 +43,9 @@ public final class DictationService extends AccessibilityService {
     private final SharedPreferences.OnSharedPreferenceChangeListener preferencesChanged = (prefs, key) -> {
         if (DictationSetup.ENABLED.equals(key)) schedule();
     };
+    private final int overlayType = Build.VERSION.SDK_INT >= 26 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            : WindowManager.LayoutParams.TYPE_PHONE;
+    private Context overlayContext;
     private WindowManager windows;
     private WindowManager.LayoutParams layout;
     private LinearLayout overlay;
@@ -78,7 +83,13 @@ public final class DictationService extends AccessibilityService {
 
     @Override protected void onServiceConnected() {
         connected = this;
-        windows = getSystemService(WindowManager.class);
+        overlayContext = this;
+        if (Build.VERSION.SDK_INT >= 30) {
+            Display display = getSystemService(android.hardware.display.DisplayManager.class)
+                    .getDisplay(Display.DEFAULT_DISPLAY);
+            if (display != null) overlayContext = createDisplayContext(display).createWindowContext(overlayType, null);
+        }
+        windows = overlayContext.getSystemService(WindowManager.class);
         DictationSetup.preferences(this).registerOnSharedPreferenceChangeListener(preferencesChanged);
         schedule();
     }
@@ -198,15 +209,15 @@ public final class DictationService extends AccessibilityService {
     }
 
     private void createOverlay() {
-        ui = new Ui(this);
+        ui = new Ui(overlayContext);
         overlay = ui.row();
         overlay.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
         overlay.setGravity(Gravity.CENTER_VERTICAL);
         overlay.setBackground(ui.background(0xff11655d, 0, 28));
         overlay.setElevation(ui.dp(4));
-        button = new FrameLayout(this);
-        micIcon = new Symbol(this, Symbol.Shape.MIC, 0xffffffff);
-        stopIcon = new Symbol(this, Symbol.Shape.STOP, 0xffffffff);
+        button = new FrameLayout(overlayContext);
+        micIcon = new Symbol(overlayContext, Symbol.Shape.MIC, 0xffffffff);
+        stopIcon = new Symbol(overlayContext, Symbol.Shape.STOP, 0xffffffff);
         FrameLayout.LayoutParams icon = new FrameLayout.LayoutParams(ui.dp(32), ui.dp(32), Gravity.CENTER);
         button.addView(micIcon, icon);
         button.addView(stopIcon, new FrameLayout.LayoutParams(icon));
@@ -231,9 +242,7 @@ public final class DictationService extends AccessibilityService {
             toast("متن کپی شد.");
         });
         overlay.addView(copy);
-        int type = Build.VERSION.SDK_INT >= 26 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-                : WindowManager.LayoutParams.TYPE_PHONE;
-        layout = new WindowManager.LayoutParams(-2, -2, type, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        layout = new WindowManager.LayoutParams(-2, -2, overlayType, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                 | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL, PixelFormat.TRANSLUCENT);
         layout.gravity = Gravity.TOP | Gravity.LEFT;
         layout.flags |= WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
