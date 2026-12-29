@@ -44,6 +44,12 @@ Open **Video subtitles** from the bottom navigation, choose a video, and select 
 
 Use the top Settings menu to manage audio, OCR, and translation models separately. Google ML Kit downloads any required translation models once and then translates on the device.
 
+## Translate text
+
+Use **Translate** in projects, photo and PDF OCR results, screen OCR, and the live recorder menu. At recording time it translates the current transcript on demand. In review, translate one caption or save a translated project with the original timestamps for SRT or WebVTT export.
+
+Enable translated floating dictation under **Settings → Translation models** to insert translated phrases directly into supported text fields. Supported Android text selection menus also offer **Translate with Negaresh**, with an explicit replacement action for editable selections. Translation runs on-device after the language models download.
+
 ## Build from source
 
 Use the complete source bundle from the release page. Requirements are Linux x86_64, JDK 17+, Rust, Python 3, GNU Make, Gradle 8.11.1, Android platform 35, Build Tools 35.0.0, and NDK 28.2.13676358. Set `JAVA_HOME` and `ANDROID_SDK_ROOT`. Gradle resolves ML Kit and Media3 from Maven on the first build. [Source bundle](https://github.com/bookunt3d/negaresh-android/releases/latest/download/Negaresh-source.tar.gz)

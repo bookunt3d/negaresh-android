@@ -32,6 +32,7 @@ public final class DictationService extends AccessibilityService {
     private final Runnable refresh = this::refresh;
     private final SharedPreferences.OnSharedPreferenceChangeListener preferencesChanged = (prefs, key) -> {
         if (DictationSetup.ENABLED.equals(key)) schedule();
+        if (FloatingTranslation.preference(key)) updateBubble();
     };
     private final int overlayType = Build.VERSION.SDK_INT >= 26 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
             : WindowManager.LayoutParams.TYPE_PHONE;
@@ -52,6 +53,8 @@ public final class DictationService extends AccessibilityService {
     static final class Session {
         final int id;
         final AccessibilityNodeInfo target;
+        final FloatingTranslation translation;
+        volatile boolean preparing;
         final AtomicBoolean end = new AtomicBoolean();
         final AtomicBoolean cancelled = new AtomicBoolean();
         boolean launching = true;
@@ -62,9 +65,11 @@ public final class DictationService extends AccessibilityService {
         int previewEnd = -1;
         String beforePreview = "";
         String afterPreview = "";
-        Session(int id, AccessibilityNodeInfo target) {
+        Session(int id, AccessibilityNodeInfo target, FloatingTranslation translation) {
             this.id = id;
             this.target = target;
+            this.translation = translation;
+            preparing = translation != null;
         }
     }
 
@@ -223,10 +228,14 @@ public final class DictationService extends AccessibilityService {
         if (button == null) return;
         boolean listening = session != null;
         boolean finishing = listening && session.end.get();
-        button.setContentDescription(finishing ? "در حال پایان تایپ صوتی"
-                : listening ? "پایان تایپ صوتی" : "شروع تایپ صوتی");
-        android.graphics.drawable.GradientDrawable circle = ui.background(
-                finishing ? 0xff495853 : listening ? 0xffa42c40 : 0xff145c52, 0, 26);
+        boolean translating = listening ? session.translation != null : FloatingTranslation.read(this) != null;
+        boolean preparing = listening && session.preparing && !session.launching;
+        button.setContentDescription(preparing ? "در حال آماده‌سازی ترجمه، لمس برای توقف"
+                : finishing ? "در حال پایان تایپ صوتی" : listening ? "پایان تایپ صوتی"
+                : translating ? "شروع تایپ و ترجمهٔ صوتی" : "شروع تایپ صوتی");
+        int color = finishing ? 0xff495853 : preparing ? 0xff514083
+                : listening ? 0xffa42c40 : translating ? 0xff514083 : 0xff145c52;
+        android.graphics.drawable.GradientDrawable circle = ui.background(color, 0, 26);
         if (listening) circle.setStroke(ui.dp(2), finishing ? 0xffc1ccc7 : 0xffffbdc7);
         button.setBackground(new android.graphics.drawable.RippleDrawable(
                 android.content.res.ColorStateList.valueOf(0x33ffffff), circle, null));
@@ -308,7 +317,7 @@ public final class DictationService extends AccessibilityService {
         if (!enabled()) return;
         AccessibilityNodeInfo focused = focusedEditor();
         if (focused == null) return;
-        session = new Session(++serial, focused);
+        session = new Session(++serial, focused, FloatingTranslation.read(this));
         updateBubble();
         try {
             if (Build.VERSION.SDK_INT >= 34) {
@@ -453,7 +462,7 @@ public final class DictationService extends AccessibilityService {
 
     void stop() {
         if (session == null) return;
-        if (session.launching) cancel();
+        if (session.launching || session.preparing) cancel();
         else {
             session.end.set(true);
             updateBubble();
@@ -471,6 +480,16 @@ public final class DictationService extends AccessibilityService {
         if (session(ticket) == null) return;
         cancel();
         toast("تایپ صوتی شروع نشد یا قطع شد. کادر متن و مجوز میکروفون را بررسی کن.");
+    }
+
+    void translationReady(int ticket) {
+        if (session(ticket) != null) updateBubble();
+    }
+
+    void translationFailed(int ticket) {
+        if (session(ticket) == null) return;
+        cancel();
+        toast("ترجمهٔ شناور انجام نشد. مدل زبان و اتصال دانلود را بررسی کن.");
     }
 
     private void cancel() {

@@ -34,7 +34,8 @@ android_build_dir="${ANDROID_BUILD_DIR:-build/android}"
 "${GRADLE:-gradle}" --no-daemon "-PandroidBuildDir=$android_build_dir" assembleRelease
 unsigned=$(find "$android_build_dir/outputs/apk/release" -maxdepth 1 -name '*-unsigned.apk' -print -quit)
 test -n "$unsigned"
-"$tools/zipalign" -P 16 -f 4 "$unsigned" build/aligned.apk
+aligned="$android_build_dir/negaresh-aligned.apk"
+"$tools/zipalign" -P 16 -f 4 "$unsigned" "$aligned"
 
 if [[ -z "${APK_KEYSTORE:-}" ]]; then
     APK_KEYSTORE="$PWD/build/local-signing.p12"
@@ -50,6 +51,6 @@ fi
 
 "$tools/apksigner" sign --ks "$APK_KEYSTORE" --ks-key-alias "${APK_KEY_ALIAS:?Set APK_KEY_ALIAS}" \
     --ks-pass "file:${APK_STOREPASS_FILE:?Set APK_STOREPASS_FILE}" --v4-signing-enabled false \
-    --out build/Negaresh.apk build/aligned.apk
+    --out build/Negaresh.apk "$aligned"
 "$tools/apksigner" verify --verbose build/Negaresh.apk
 "$tools/zipalign" -c -P 16 4 build/Negaresh.apk

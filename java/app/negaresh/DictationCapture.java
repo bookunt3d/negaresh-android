@@ -14,6 +14,10 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.SystemClock;
 import java.io.IOException;
+import com.google.mlkit.nl.translate.Translator;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -23,6 +27,7 @@ public final class DictationCapture extends Service {
     private static final String CHANNEL = "floating_dictation";
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final ExecutorService translationWorker = Executors.newSingleThreadExecutor();
     private DictationService owner;
     private DictationService.Session running;
 
@@ -85,18 +90,72 @@ public final class DictationCapture extends Service {
     }
 
     private void recognize(DictationService.Session session) {
+        if (session.translation != null) {
+            recognizeTranslated(session);
+            return;
+        }
         try {
-            new Transcriber(this).transcribeMicrophone(true, "auto", session.end, session.cancelled, new Transcriber.Events() {
-                @Override public void phase(String text) {}
-                @Override public void progress(double seconds, double duration) {}
-                @Override public void append(String words) { main.post(() -> owner.append(session.id, words)); }
-                @Override public void partial(String words) { main.post(() -> owner.partial(session.id, words)); }
-                @Override public void recordingFinished() {}
-            });
+            record(session, "auto", words -> main.post(() -> owner.append(session.id, words)), true);
             main.post(() -> { owner.complete(session.id); stopSelf(); });
         } catch (IOException | RuntimeException | LinkageError error) {
             main.post(() -> { owner.failed(session.id); stopSelf(); });
         }
+    }
+
+    private void recognizeTranslated(DictationService.Session session) {
+        Translator translator = null;
+        boolean handedOff = false;
+        AtomicBoolean finished = new AtomicBoolean();
+        ArrayBlockingQueue<String> phrases = new ArrayBlockingQueue<>(64);
+        try {
+            FloatingTranslation pair = session.translation;
+            translator = TranslationModels.client(pair.source, pair.target);
+            TranslationModels.await(translator.downloadModelIfNeeded(TranslationModels.conditions(this)), session.cancelled);
+            if (session.cancelled.get()) { main.post(this::stopSelf); return; }
+            Translator ready = translator;
+            translationWorker.execute(() -> deliverTranslations(session, ready, phrases, finished));
+            handedOff = true;
+            session.preparing = false;
+            main.post(() -> owner.translationReady(session.id));
+            record(session, pair.speech, words -> {
+                if (!session.cancelled.get() && !phrases.offer(words)) {
+                    throw new IllegalStateException("Translation queue is full");
+                }
+            }, false);
+        } catch (Exception | LinkageError error) {
+            main.post(() -> { owner.translationFailed(session.id); stopSelf(); });
+        } finally {
+            finished.set(true);
+            if (!handedOff && translator != null) translator.close();
+        }
+    }
+
+    private void deliverTranslations(DictationService.Session session, Translator translator,
+                                     ArrayBlockingQueue<String> phrases, AtomicBoolean finished) {
+        try (Translator client = translator) {
+            while (!session.cancelled.get() && (!finished.get() || !phrases.isEmpty())) {
+                String phrase = phrases.poll(150, TimeUnit.MILLISECONDS);
+                if (phrase == null || phrase.trim().isEmpty()) continue;
+                String text = TranslationModels.await(client.translate(phrase.trim()), session.cancelled);
+                if (!text.trim().isEmpty()) main.post(() -> owner.append(session.id, text));
+            }
+            main.post(() -> { owner.complete(session.id); stopSelf(); });
+        } catch (Exception | LinkageError error) {
+            main.post(() -> { owner.translationFailed(session.id); stopSelf(); });
+        }
+    }
+
+    private void record(DictationService.Session session, String speech,
+                        java.util.function.Consumer<String> commit, boolean preview) throws IOException {
+        new Transcriber(this).transcribeMicrophone(true, speech, session.end, session.cancelled, new Transcriber.Events() {
+            @Override public void phase(String text) {}
+            @Override public void progress(double seconds, double duration) {}
+            @Override public void append(String words) { commit.accept(words); }
+            @Override public void partial(String words) {
+                if (preview) main.post(() -> owner.partial(session.id, words));
+            }
+            @Override public void recordingFinished() {}
+        });
     }
 
     private Notification notification(int ticket) {
@@ -121,6 +180,7 @@ public final class DictationCapture extends Service {
         }
         main.removeCallbacksAndMessages(null);
         worker.shutdownNow();
+        translationWorker.shutdown();
         super.onDestroy();
     }
 }

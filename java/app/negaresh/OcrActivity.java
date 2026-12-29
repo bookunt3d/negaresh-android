@@ -45,7 +45,7 @@ public final class OcrActivity extends Activity {
     private TextView status;
     private EditText result;
     private ProgressBar progress;
-    private Button copy, save, stop, crop;
+    private Button copy, save, translate, stop, crop;
     private Bitmap screenshot;
     private ScreenRegion region;
     private Job current;
@@ -137,10 +137,21 @@ public final class OcrActivity extends Activity {
             getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("نگارش", result.getText()));
             toast("متن کپی شد.");
         });
-        save = ui.button("ذخیره در متن‌ها", false, this::save);
+        save = ui.button("ذخیرهٔ متن", false, this::save);
+        translate = ui.button("ترجمه", false, () ->
+                TranslationSheet.show(this, result.getText(), null, title));
         copy.setEnabled(false);
         save.setEnabled(false);
+        translate.setEnabled(false);
+        result.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence value, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence value, int start, int before, int count) {
+                translate.setEnabled(current == null && value.length() > 0);
+            }
+            @Override public void afterTextChanged(android.text.Editable value) {}
+        });
         ui.cell(actions, copy);
+        ui.cell(actions, translate);
         ui.cell(actions, save);
         root.addView(actions);
         ui.systemBars(this, root);
@@ -195,6 +206,7 @@ public final class OcrActivity extends Activity {
         result.setEnabled(false);
         copy.setEnabled(false);
         save.setEnabled(false);
+        translate.setEnabled(false);
         status.setText("در حال آماده‌سازی OCR آفلاین…");
         progress.setIndeterminate(true);
         progress.setVisibility(View.VISIBLE);
@@ -370,6 +382,7 @@ public final class OcrActivity extends Activity {
     private void toast(String text) { Toast.makeText(this, text, Toast.LENGTH_SHORT).show(); }
 
     @Override protected void onDestroy() {
+        TranslationSheet.dismiss(this);
         finishJob(null);
         io.shutdown();
         super.onDestroy();

@@ -654,6 +654,8 @@ public final class StudioActivity extends Activity {
             liveDocument = ui.label(project.transcript(), textSize, ui.ink, false);
             liveDocument.setLineSpacing(ui.dp(5), 1.12f);
             content.addView(liveDocument);
+            content.addView(ui.button("ترجمهٔ متن موجود", false, () ->
+                    TranslationSheet.show(this, liveDocument.getText(), project.language, project.title)));
             return;
         }
         EditText document = ui.field(project.transcript(), "متنی برای نمایش وجود ندارد.", true);
@@ -672,6 +674,8 @@ public final class StudioActivity extends Activity {
         ui.gap(root, 9);
         LinearLayout dock = ui.row();
         ui.cell(dock, ui.button("کپی متن", true, () -> clipboard(project.transcript())));
+        ui.cell(dock, ui.button("ترجمه", false, () ->
+                TranslationSheet.show(this, project.transcript(), project.language, project.title)));
         ui.cell(dock, ui.button("اشتراک‌گذاری", false, () -> share(project)));
         root.addView(dock);
         ui.gap(root, 8);
@@ -907,10 +911,11 @@ public final class StudioActivity extends Activity {
     }
 
     private void segmentOptions(Projects.Segment segment) {
-        String[] actions={"پخش تکراری این بند","تبدیل دوبارهٔ این بازه","اصلاح نویسه‌های فارسی"};
+        String[] actions={"پخش تکراری این بند","تبدیل دوبارهٔ این بازه","اصلاح نویسه‌های فارسی","ترجمهٔ این بند"};
         new AlertDialog.Builder(this).setTitle("بازبینی بند").setItems(actions,(dialog,choice)->{
             if (choice==0) playAt(segment.start, Math.max(segment.end,segment.start+.5));
             else if (choice==1) redo(segment);
+            else if (choice==3) TranslationSheet.show(this, segment.text, entry.language, entry.title);
             else {
                 String text = segment.text;
                 String corrected = text.replace('ي','ی').replace('ك','ک')
@@ -994,9 +999,13 @@ public final class StudioActivity extends Activity {
         if (copy.length() == 0) form.addView(ui.label("عبارت مشخصی برای تصمیم یا اقدام پیدا نشد.",15,ui.muted,false));
         ScrollView scroller = new ScrollView(this);
         scroller.addView(form);
-        notesDialog = new AlertDialog.Builder(this).setTitle("بندهای پیشنهادی جلسه").setView(scroller)
+        Projects.Entry project = entry;
+        AlertDialog.Builder notes = new AlertDialog.Builder(this).setTitle("بندهای پیشنهادی جلسه").setView(scroller)
                 .setNegativeButton("بستن",null)
-                .setPositiveButton("کپی", (d,b)->clipboard(copy.toString())).show();
+                .setPositiveButton("کپی", (d,b)->clipboard(copy.toString()));
+        if (copy.length() > 0) notes.setNeutralButton("ترجمه", (d,b) ->
+                TranslationSheet.show(this, copy.toString(), project.language, project.title));
+        notesDialog = notes.show();
     }
 
     private AlertDialog notesDialog;
@@ -1004,7 +1013,8 @@ public final class StudioActivity extends Activity {
     private void projectOptions() {
         Projects.Entry project = entry;
         String[] options = {timing ? "متن پیوسته" : "بازبینی زمان‌دار و پخش صدا", "خروجی فایل و زیرنویس",
-                "یادداشت جلسه", "تغییر عنوان", "تبدیل دوبارهٔ کل فایل", "حذف صدا", "حذف پروژه"};
+                "یادداشت جلسه", "تغییر عنوان", "تبدیل دوبارهٔ کل فایل", "حذف صدا", "حذف پروژه",
+                timing ? "ترجمه با حفظ زمان‌بندی" : "ترجمهٔ متن"};
         new AlertDialog.Builder(this).setTitle("گزینه‌های متن").setItems(options,(dialog,choice)->{
             if (choice == 0) toggleTiming();
             else if (choice == 1) chooseExport();
@@ -1018,7 +1028,10 @@ public final class StudioActivity extends Activity {
                             changed(); showProject(project.id);
                         }).setNegativeButton("انصراف",null).show();
             } else if (choice==4) retry(project);
-            else confirmDeletion(project, choice==6);
+            else if (choice==7) {
+                if (timing) TranslationSheet.timed(this, project);
+                else TranslationSheet.show(this, project.transcript(), project.language, project.title);
+            } else confirmDeletion(project, choice==6);
         }).show();
     }
 
@@ -1289,6 +1302,8 @@ public final class StudioActivity extends Activity {
         wifi.setOnCheckedChangeListener((button, checked) -> preferences().edit().putBoolean("translationWifi", checked).apply());
         translation.addView(wifi);
         translation.addView(ui.button("مدیریت مدل‌های ترجمه", false, () -> TranslationModelDialog.show(this)));
+        ui.gap(translation, 5);
+        translation.addView(ui.button("ترجمه در تایپ شناور", false, () -> FloatingTranslation.settings(this)));
 
         LinearLayout appearance = settingsGroup("ظاهر و دسترسی");
         CheckBox dark = checkbox("ظاهر تیره", preferences().getBoolean("dark", false));
@@ -1516,6 +1531,7 @@ public final class StudioActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        TranslationSheet.dismiss(this);
         if(changesListening)unregisterReceiver(projectUpdates);
         persist();
         releasePlayer();

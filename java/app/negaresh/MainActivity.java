@@ -227,6 +227,8 @@ public final class MainActivity extends Activity {
         }
         if (microphoneStop != null && !microphoneStop.get()) popup.getMenu().add("ثبت نشانک")
                 .setOnMenuItemClickListener(item -> { addMark(); return true; });
+        if (transcript.length() > 0 || !tentative.isEmpty())
+            popup.getMenu().add("ترجمهٔ متن").setOnMenuItemClickListener(item -> { translateCurrent(); return true; });
         if (inputMode == MODE_LIVE && (microphoneStop != null || transcript.length() > 0))
             popup.getMenu().add("نمایش تمام‌صفحه").setOnMenuItemClickListener(item -> { openCaption(); return true; });
         popup.show();
@@ -505,6 +507,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        TranslationSheet.dismiss(this);
         if (active != null) active.set(true);
         if (timer != null) timer.removeCallbacks(tick);
         if (caption != null) caption.dismiss();
@@ -553,6 +556,11 @@ public final class MainActivity extends Activity {
         finish();
     }
 
+    private void translateCurrent() {
+        String language = extendedLanguage == null ? LANGUAGE_CODES[languageIndex] : extendedLanguage;
+        TranslationSheet.show(this, transcript.toString() + tentative, language, "ضبط صدا");
+    }
+
     private void openCaption() {
         caption = new android.app.Dialog(this, android.R.style.Theme_Material_NoActionBar);
         LinearLayout page = column();
@@ -575,6 +583,7 @@ public final class MainActivity extends Activity {
             }
             caption.dismiss();
         }));
+        page.addView(button("ترجمهٔ متن", false, this::translateCurrent));
         page.addView(tools);
         caption.setContentView(page);
         caption.setOnDismissListener(dialog -> { captionText = null; caption = null; });
