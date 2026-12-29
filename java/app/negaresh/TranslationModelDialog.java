@@ -18,7 +18,7 @@ final class TranslationModelDialog {
             }
             new AlertDialog.Builder(activity).setTitle("مدل‌های ترجمه · Google ML Kit")
                     .setMessage(installed.isEmpty() ? "مدلی دریافت نشده است. هر مدل زبانی حدود ۳۰ مگابایت است."
-                            : "مدل‌های دریافت‌شده\n" + String.join("، ", labels(installed)))
+                            : "مدل‌های دریافت‌شده\n" + android.text.TextUtils.join("، ", labels(installed)))
                     .setPositiveButton("دریافت مدل", (d, w) -> choose(activity, models.languages, false))
                     .setNeutralButton("حذف مدل", (d, w) -> {
                         if (installed.isEmpty()) toast(activity, "مدلی برای حذف وجود ندارد.");
