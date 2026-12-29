@@ -69,6 +69,23 @@ static void *read_model(const char *path, size_t *size) {
     return data;
 }
 
+static TinylidModel *load_language_model(const char *lid_path, const char *vad_path) {
+    size_t length = 0;
+    void *bytes = read_model(lid_path, &length);
+    TinylidModel *lid = bytes ? tinylid_load(bytes, length) : NULL;
+    free(bytes);
+    if (!lid) return NULL;
+    bytes = read_model(vad_path, &length);
+    int status = bytes ? tinylid_set_vad(lid, bytes, length) : -1;
+    free(bytes);
+    if (status < 0) {
+        tinylid_free(lid);
+        return NULL;
+    }
+    tinylid_set_threads(lid, 2);
+    return lid;
+}
+
 static int drain_words(Job *job) {
     while (!cancelled(job)) {
         const char *words = tinyasr_file_next(job->recognition);
@@ -328,19 +345,12 @@ int recognize_file(const char *audio, const char *model, const char *vad, const 
     tinyasr_set_threads(job.model, 2);
     int status = RECOGNITION_ERROR;
     if (strcmp(job.language, "auto") == 0) {
-        size_t length = 0;
-        void *lid_bytes = read_model(lid, &length);
-        if (lid_bytes) job.lid = tinylid_load(lid_bytes, length);
-        free(lid_bytes);
-        void *vad_bytes = read_model(vad, &length);
-        int vad_status = vad_bytes && job.lid ? tinylid_set_vad(job.lid, vad_bytes, length) : -1;
-        free(vad_bytes);
+        job.lid = load_language_model(lid, vad);
         job.section = malloc(MAX_SECTION * sizeof(float));
-        if (vad_status < 0 || !job.section) {
+        if (!job.lid || !job.section) {
             snprintf(error, error_size, "Language detection model could not be loaded");
             goto cleanup;
         }
-        tinylid_set_threads(job.lid, 2);
     } else {
         job.recognition = tinyasr_file_new(job.model, job.language, 0, error, error_size);
         if (!job.recognition) goto cleanup;
@@ -349,6 +359,92 @@ int recognize_file(const char *audio, const char *model, const char *vad, const 
 
 cleanup:
     tinyasr_file_free(job.recognition);
+    tinylid_free(job.lid);
+    tinyasr_free(job.model);
+    free(job.section);
+    return status;
+}
+
+enum { LANGUAGE_WINDOW = SAMPLE_RATE * 4 };
+
+static bool live_words(Job *job, const char *events) {
+    return !cancelled(job) && (!events || strcmp(events, "[]") == 0 ||
+                              job->cb.words(job->cb.context, events));
+}
+
+int recognize_live(const char *model, const char *vad, const char *lid, const char *language,
+                   LiveReader read, RecognitionCallbacks callbacks, char *error, unsigned error_size) {
+    Job job = {.cb = callbacks, .error = error, .error_size = error_size};
+    error[0] = '\0';
+    if (cancelled(&job)) return RECOGNITION_CANCELLED;
+    job.model = tinyasr_load_file(model, vad, error, error_size);
+    if (!job.model) return RECOGNITION_ERROR;
+    tinyasr_set_threads(job.model, 2);
+
+    tinyasr_session *session = NULL;
+    size_t used = 0;
+    int status = RECOGNITION_ERROR;
+
+    if (!strcmp(language, "auto")) {
+        job.lid = load_language_model(lid, vad);
+        job.section = malloc(LANGUAGE_WINDOW * sizeof(float));
+        if (!job.lid || !job.section) {
+            snprintf(error, error_size, "Language detection model could not be loaded");
+            goto cleanup;
+        }
+    } else {
+        session = tinyasr_session_new(job.model, language, NULL, 0, 0, error, error_size);
+        if (!session) goto cleanup;
+    }
+
+    while (!cancelled(&job)) {
+        float samples[LIVE_CHUNK_SAMPLES];
+        int count = read(job.cb.context, samples, LIVE_CHUNK_SAMPLES);
+        if (count < 0 || count > LIVE_CHUNK_SAMPLES) {
+            snprintf(error, error_size, "Microphone read failed");
+            goto cleanup;
+        }
+        if (session && count > 0) {
+            if (!live_words(&job, tinyasr_session_push(session, samples, (size_t)count))) break;
+        } else if (!session) {
+            size_t remaining = LANGUAGE_WINDOW - used;
+            size_t copied = (size_t)count < remaining ? (size_t)count : remaining;
+            memcpy(job.section + used, samples, copied * sizeof(float));
+            used += copied;
+            if (used > 0 && (used == LANGUAGE_WINDOW || count == 0)) {
+                char detected[32];
+                int found = tinylid_detect(job.lid, job.section, used, "fa,en", detected,
+                                           sizeof(detected), NULL);
+                if (found < 0) {
+                    snprintf(error, error_size, "Language detection failed");
+                    goto cleanup;
+                }
+                if (found == 1) {
+                    session = tinyasr_session_new(job.model, detected, NULL, 0, 0, error, error_size);
+                    if (!session) goto cleanup;
+                    if (!live_words(&job, tinyasr_session_push(session, job.section, used))) break;
+                    size_t extra = (size_t)count - copied;
+                    if (extra && !live_words(&job, tinyasr_session_push(session, samples + copied, extra))) break;
+                } else if (count > 0) {
+                    /* Retain a little audio across windows so a boundary does not hide a short utterance. */
+                    used = SAMPLE_RATE / 2;
+                    memmove(job.section, job.section + LANGUAGE_WINDOW - used, used * sizeof(float));
+                    size_t extra = (size_t)count - copied;
+                    memcpy(job.section + used, samples + copied, extra * sizeof(float));
+                    used += extra;
+                }
+            }
+        }
+        if (count == 0) {
+            if (!session || live_words(&job, tinyasr_session_finish(session))) status = RECOGNITION_OK;
+            else status = RECOGNITION_CANCELLED;
+            goto cleanup;
+        }
+    }
+    status = RECOGNITION_CANCELLED;
+
+cleanup:
+    tinyasr_session_free(session);
     tinylid_free(job.lid);
     tinyasr_free(job.model);
     free(job.section);

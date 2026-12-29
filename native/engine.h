@@ -15,4 +15,11 @@ enum { RECOGNITION_ERROR = -1, RECOGNITION_OK = 0, RECOGNITION_CANCELLED = 1 };
 int recognize_file(const char *audio, const char *model, const char *vad, const char *lid,
                    const char *language, RecognitionCallbacks callbacks, char *error, unsigned error_size);
 
+/* Reader yields mono 16 kHz float PCM, zero on normal stop, or a negative value on failure. */
+enum { LIVE_CHUNK_SAMPLES = 1600 };
+typedef int (*LiveReader)(void *context, float *samples, int capacity);
+
+int recognize_live(const char *model, const char *vad, const char *lid, const char *language,
+                   LiveReader read, RecognitionCallbacks callbacks, char *error, unsigned error_size);
+
 #endif

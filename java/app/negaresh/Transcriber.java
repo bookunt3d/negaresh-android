@@ -2,6 +2,9 @@ package app.negaresh;
 
 import android.content.ContentResolver;
 import android.content.Context;
+import android.media.AudioFormat;
+import android.media.AudioRecord;
+import android.media.MediaRecorder;
 import android.net.Uri;
 
 import org.json.JSONArray;
@@ -12,11 +15,15 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.RandomAccessFile;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.zip.GZIPInputStream;
 
 final class Transcriber {
+    private static final int SAMPLE_RATE = 16000;
     private static final int BUFFER_SIZE = 128 * 1024;
 
     static {
@@ -27,6 +34,8 @@ final class Transcriber {
         void phase(String message);
         void progress(double seconds, double duration);
         void append(String words);
+        void partial(String words);
+        void recordingFinished();
     }
 
     private final Context context;
@@ -37,12 +46,6 @@ final class Transcriber {
 
     boolean transcribe(Uri uri, String language, AtomicBoolean stopped, Events events)
             throws IOException {
-        events.phase("در حال آماده‌سازی مدل آفلاین…");
-        File model = extract("en-fa.tzf", stopped);
-        File vad = extract("silero_vad.onnx", stopped);
-        File lid = language.equals("auto") ? extract("tinylid.bin", stopped) : vad;
-        if (stopped.get()) return false;
-
         File input = File.createTempFile("source-", ".audio", context.getCacheDir());
         try {
             events.phase("در حال خواندن فایل صوتی…");
@@ -53,11 +56,122 @@ final class Transcriber {
             }
             if (stopped.get()) return false;
 
-            events.phase("در حال تبدیل گفتار به متن…");
-            return runNative(input.getAbsolutePath(), model.getAbsolutePath(), vad.getAbsolutePath(),
-                    lid.getAbsolutePath(), language, new Callback(stopped, events)) == 0;
+            return run(input, language, stopped, events, null);
         } finally {
             input.delete();
+        }
+    }
+
+    boolean transcribeMicrophone(boolean live, String language, AtomicBoolean endRecording,
+                                 AtomicBoolean cancelled, Events events) throws IOException {
+        try (Microphone microphone = new Microphone(endRecording, cancelled, events, live)) {
+            if (live) return run(null, language, cancelled, events, microphone);
+
+            File audio = File.createTempFile("recording-", ".wav", context.getCacheDir());
+            try {
+                long samples = recordWav(audio, microphone);
+                events.recordingFinished();
+                if (cancelled.get() || samples == 0) return !cancelled.get();
+                return run(audio, language, cancelled, events, null);
+            } finally {
+                audio.delete();
+            }
+        }
+    }
+
+    private boolean run(File input, String language, AtomicBoolean cancelled, Events events,
+                        Microphone microphone) throws IOException {
+        events.phase("در حال آماده‌سازی مدل آفلاین…");
+        File model = extract("en-fa.tzf", cancelled);
+        File vad = extract("silero_vad.onnx", cancelled);
+        File lid = language.equals("auto") ? extract("tinylid.bin", cancelled) : vad;
+        if (cancelled.get()) return false;
+        if (microphone == null) events.phase("در حال تبدیل گفتار به متن…");
+        return runNative(input == null ? "" : input.getAbsolutePath(), model.getAbsolutePath(),
+                vad.getAbsolutePath(), lid.getAbsolutePath(), language, microphone != null,
+                new Callback(cancelled, events, microphone)) == 0;
+    }
+
+    private static long recordWav(File path, Microphone microphone) throws IOException {
+        short[] samples = new short[1600];
+        ByteBuffer pcm = ByteBuffer.allocate(samples.length * Short.BYTES).order(ByteOrder.LITTLE_ENDIAN);
+        long totalBytes = 0;
+        try (RandomAccessFile file = new RandomAccessFile(path, "rw")) {
+            file.seek(44);
+            int count;
+            while ((count = microphone.read(samples)) > 0) {
+                pcm.clear();
+                for (int i = 0; i < count; ++i) pcm.putShort(samples[i]);
+                totalBytes += pcm.position();
+                if (totalBytes > 0xffffffffL - 36) throw new IOException("Recording exceeds WAV size");
+                file.write(pcm.array(), 0, pcm.position());
+            }
+
+            ByteBuffer header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN);
+            header.put(new byte[]{'R', 'I', 'F', 'F'}).putInt((int) (36 + totalBytes));
+            header.put(new byte[]{'W', 'A', 'V', 'E', 'f', 'm', 't', ' '}).putInt(16);
+            header.putShort((short) 1).putShort((short) 1);
+            header.putInt(SAMPLE_RATE).putInt(SAMPLE_RATE * Short.BYTES);
+            header.putShort((short) Short.BYTES).putShort((short) 16);
+            header.put(new byte[]{'d', 'a', 't', 'a'}).putInt((int) totalBytes);
+            file.seek(0);
+            file.write(header.array());
+        }
+        return totalBytes / Short.BYTES;
+    }
+
+    private static final class Microphone implements AutoCloseable {
+        private final AtomicBoolean stop;
+        private final AtomicBoolean cancelled;
+        private final Events events;
+        private final boolean live;
+        private AudioRecord recorder;
+        private long samples;
+
+        Microphone(AtomicBoolean stop, AtomicBoolean cancelled, Events events, boolean live) {
+            this.stop = stop;
+            this.cancelled = cancelled;
+            this.events = events;
+            this.live = live;
+        }
+
+        int read(short[] buffer) throws IOException {
+            if (stop.get() || cancelled.get()) {
+                close();
+                return 0;
+            }
+            if (recorder == null) {
+                int input = AudioFormat.CHANNEL_IN_MONO;
+                int format = AudioFormat.ENCODING_PCM_16BIT;
+                int minimum = AudioRecord.getMinBufferSize(SAMPLE_RATE, input, format);
+                if (minimum <= 0) throw new IOException("16 kHz microphone audio unavailable");
+                recorder = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, SAMPLE_RATE,
+                        input, format, Math.max(minimum, SAMPLE_RATE * Short.BYTES * 2));
+                if (recorder.getState() != AudioRecord.STATE_INITIALIZED) {
+                    throw new IOException("Microphone unavailable");
+                }
+                recorder.startRecording();
+                if (recorder.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
+                    throw new IOException("Microphone did not start");
+                }
+                events.phase(live ? "در حال شنیدن… صحبت کنید." : "در حال ضبط… صحبت کنید.");
+            }
+            int count = recorder.read(buffer, 0, buffer.length, AudioRecord.READ_BLOCKING);
+            if (count <= 0) throw new IOException("Microphone read failed: " + count);
+            long before = samples / SAMPLE_RATE;
+            samples += count;
+            if (samples / SAMPLE_RATE > before) events.progress(samples / SAMPLE_RATE, 0);
+            return count;
+        }
+
+        @Override public void close() {
+            if (recorder == null) return;
+            try {
+                if (recorder.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) recorder.stop();
+            } finally {
+                recorder.release();
+                recorder = null;
+            }
         }
     }
 
@@ -97,11 +211,13 @@ final class Transcriber {
     private static final class Callback {
         private final AtomicBoolean stopped;
         private final Events events;
+        private final Microphone microphone;
         private boolean hasWords;
 
-        Callback(AtomicBoolean stopped, Events events) {
+        Callback(AtomicBoolean stopped, Events events, Microphone microphone) {
             this.stopped = stopped;
             this.events = events;
+            this.microphone = microphone;
         }
 
         public boolean isCancelled() {
@@ -112,25 +228,60 @@ final class Transcriber {
             events.progress(seconds, duration);
         }
 
+        public int readSamples(short[] samples) throws IOException {
+            return microphone.read(samples);
+        }
+
         public void onWords(byte[] json) {
             try {
-                JSONArray words = new JSONArray(new String(json, StandardCharsets.UTF_8));
-                StringBuilder text = new StringBuilder();
-                for (int i = 0; i < words.length(); ++i) {
-                    JSONObject word = words.getJSONObject(i);
-                    String value = word.getString("text");
-                    if (value.isEmpty()) continue;
-                    if (hasWords && !word.optBoolean("join")) text.append(' ');
-                    text.append(value);
-                    hasWords = true;
+                JSONArray response = new JSONArray(new String(json, StandardCharsets.UTF_8));
+                if (microphone == null) {
+                    commit(response);
+                    return;
                 }
-                if (text.length() > 0) events.append(text.toString());
+                for (int i = 0; i < response.length(); ++i) {
+                    JSONObject event = response.getJSONObject(i);
+                    switch (event.getString("type")) {
+                        case "commit":
+                            events.partial("");
+                            commit(event.getJSONArray("words"));
+                            break;
+                        case "partial":
+                            StringBuilder preview = new StringBuilder();
+                            appendWords(preview, event.getJSONArray("open"), hasWords);
+                            appendWords(preview, event.getJSONArray("tail"), hasWords);
+                            events.partial(preview.toString());
+                            break;
+                        default:
+                            break;
+                    }
+                }
             } catch (JSONException error) {
                 throw new IllegalStateException("Invalid transcription response", error);
+            }
+        }
+
+        private void commit(JSONArray words) throws JSONException {
+            StringBuilder text = new StringBuilder();
+            appendWords(text, words, hasWords);
+            if (text.length() > 0) {
+                hasWords = true;
+                events.append(text.toString());
+            }
+        }
+
+        private static void appendWords(StringBuilder text, JSONArray words, boolean preceding)
+                throws JSONException {
+            for (int i = 0; i < words.length(); ++i) {
+                JSONObject word = words.getJSONObject(i);
+                String value = word.getString("text");
+                if (value.isEmpty()) continue;
+                if ((preceding || text.length() > 0) && !word.optBoolean("join")) text.append(' ');
+                text.append(value);
             }
         }
     }
 
     private static native int runNative(String audio, String model, String vad, String lid,
-                                        String language, Callback callback) throws IOException;
+                                        String language, boolean live, Callback callback) throws IOException;
 }

@@ -12,7 +12,7 @@ Android 7.0+ · ARM64 and x86_64 · About 45 MB
 
 ## Overview
 
-Negaresh transcribes audio on your device using TinyASR’s official Persian–English `en-fa` model. The APK includes the models and works offline from the first launch. Copy the transcript or save it as a UTF-8 text file.
+Negaresh transcribes microphone speech and audio files on your device using TinyASR’s official Persian–English `en-fa` model. The APK includes the models and works offline from the first launch. Copy the transcript or save it as a UTF-8 text file.
 
 ## Screenshot
 
@@ -25,8 +25,15 @@ Captured from the released APK running in the Android 7.0 emulator.
 ## Quick start
 
 1. [Download and install the APK.](https://github.com/bookunt3d/negaresh-android/releases/latest/download/Negaresh.apk)
-2. Tap **انتخاب فایل** (Choose file) to open an audio file.
-3. Select **خودکار** (Automatic), **فارسی** (Persian), or **English**, then tap **تبدیل به متن** (Transcribe).
+2. Select **خودکار** (Automatic), **فارسی** (Persian), or **English**.
+3. Pick an audio source.
+
+   | Source | Usage |
+   | --- | --- |
+   | **حالت زنده** (Live) | Start the microphone to see provisional text while you speak. Stop to finalize it. |
+   | **ضبط صدا** (Record) | Record speech and transcribe it after you stop. |
+   | **فایل صوتی** (Audio file) | Choose an existing audio file and tap Transcribe. |
+
 4. Copy the result with **کپی متن** or export it with **ذخیرهٔ TXT**.
 
 ## Languages and formats
@@ -37,11 +44,11 @@ Captured from the released APK running in the Android 7.0 emulator.
 | **Persian** or **English** | Sets one language for the entire file. |
 | **Audio formats** | MP3, WAV, AAC/M4A, FLAC, Ogg Vorbis/Opus, WebM, and WMA. |
 
-Automatic mode can miss language switches within a short continuous phrase. For media with multiple tracks, the app automatically chooses an audio stream.
+Live auto mode picks one language from the first speech and keeps it for the session. File and recorded auto mode can switch between sections, with lower reliability for switches within a short continuous phrase. For media with multiple tracks, the app automatically chooses an audio stream.
 
 ## Processing and privacy
 
-Negaresh opens files through the Android document picker. It creates a private cache copy for decoding and deletes it after processing. The app declares no network, storage, or microphone permissions.
+Negaresh asks for microphone permission when you start a live session or recording. Capture stops when you leave the app. Live audio is processed directly. File and recorded audio use a private temporary copy that is removed after processing. The app declares no internet or broad storage permissions.
 
 ## Build from source
 

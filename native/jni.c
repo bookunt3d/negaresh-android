@@ -9,6 +9,8 @@ typedef struct {
     jmethodID cancelled;
     jmethodID words;
     jmethodID progress;
+    jmethodID read;
+    jshortArray samples;
 } Listener;
 
 static bool is_cancelled(void *context) {
@@ -42,9 +44,23 @@ static void send_progress(void *context, double seconds, double duration) {
     (*env)->ExceptionCheck(env);
 }
 
+static int read_microphone(void *context, float *output, int capacity) {
+    Listener *listener = context;
+    JNIEnv *env = listener->env;
+    if (capacity > LIVE_CHUNK_SAMPLES) return -1;
+    jint count = (*env)->CallIntMethod(env, listener->listener, listener->read, listener->samples);
+    if ((*env)->ExceptionCheck(env) || count > capacity) return -1;
+    if (count <= 0) return count;
+    jshort input[LIVE_CHUNK_SAMPLES];
+    (*env)->GetShortArrayRegion(env, listener->samples, 0, count, input);
+    if ((*env)->ExceptionCheck(env)) return -1;
+    for (int i = 0; i < count; ++i) output[i] = input[i] / 32768.0f;
+    return count;
+}
+
 JNIEXPORT jint JNICALL Java_app_negaresh_Transcriber_runNative(
         JNIEnv *env, jclass unused, jstring audio, jstring model, jstring vad, jstring lid,
-        jstring language, jobject callback) {
+        jstring language, jboolean live, jobject callback) {
     (void)unused;
     jclass type = (*env)->GetObjectClass(env, callback);
     if (!type) return RECOGNITION_ERROR;
@@ -53,8 +69,15 @@ JNIEXPORT jint JNICALL Java_app_negaresh_Transcriber_runNative(
     if (!listener.cancelled) return RECOGNITION_ERROR;
     listener.words = (*env)->GetMethodID(env, type, "onWords", "([B)V");
     if (!listener.words) return RECOGNITION_ERROR;
-    listener.progress = (*env)->GetMethodID(env, type, "onProgress", "(DD)V");
-    if (!listener.progress) return RECOGNITION_ERROR;
+    if (live) {
+        listener.read = (*env)->GetMethodID(env, type, "readSamples", "([S)I");
+        if (!listener.read) return RECOGNITION_ERROR;
+        listener.samples = (*env)->NewShortArray(env, LIVE_CHUNK_SAMPLES);
+        if (!listener.samples) return RECOGNITION_ERROR;
+    } else {
+        listener.progress = (*env)->GetMethodID(env, type, "onProgress", "(DD)V");
+        if (!listener.progress) return RECOGNITION_ERROR;
+    }
 
     jstring strings[] = {audio, model, vad, lid, language};
     const char *paths[5] = {0};
@@ -65,8 +88,11 @@ JNIEXPORT jint JNICALL Java_app_negaresh_Transcriber_runNative(
         if (!paths[i]) goto cleanup;
     }
     RecognitionCallbacks callbacks = {&listener, is_cancelled, send_words, send_progress};
-    status = recognize_file(paths[0], paths[1], paths[2], paths[3], paths[4],
-                            callbacks, error, sizeof(error));
+    status = live
+        ? recognize_live(paths[1], paths[2], paths[3], paths[4], read_microphone,
+                         callbacks, error, sizeof(error))
+        : recognize_file(paths[0], paths[1], paths[2], paths[3], paths[4],
+                         callbacks, error, sizeof(error));
 cleanup:
     for (unsigned i = 0; i < 5; ++i) {
         if (paths[i]) (*env)->ReleaseStringUTFChars(env, strings[i], paths[i]);
