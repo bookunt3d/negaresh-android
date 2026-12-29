@@ -246,6 +246,10 @@ public final class StudioActivity extends Activity {
         Button file = ui.button("انتخاب فایل صوتی", false, this::chooseFiles);
         file.setTextSize(16);
         content.addView(file, new LinearLayout.LayoutParams(-1, ui.dp(56)));
+        ui.gap(content, 8);
+        Button ocr = ui.button("خواندن عکس و PDF", false, () -> startActivity(new Intent(this, OcrActivity.class)));
+        ocr.setTextSize(16);
+        content.addView(ocr, new LinearLayout.LayoutParams(-1, ui.dp(56)));
         ui.gap(content, 30);
         divider(content);
         ui.gap(content, 15);

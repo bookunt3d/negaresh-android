@@ -30,9 +30,17 @@ The first-run setup walks through microphone access, display over other apps, an
 
 The microphone starts after a tap and floating capture stops if the focused editor changes. Password fields are excluded. Floating audio and transcripts are processed on-device without a project history. Android 13 and later may require **Allow restricted settings** under the app's system information page for sideloaded builds. Internet access is used for optional model downloads.
 
+## Offline OCR for photos, PDFs, and the screen
+
+Open **Read photo and PDF** from Home, or share an image or PDF to Negaresh. PDF pages, including scans, are rendered and read in order. Copy, edit, or save the extracted text to your projects.
+
+On Android 12+, enable the Negaresh accessibility service and add **Screen text** to Quick Settings using the shortcut guide in the OCR view. Tap the tile to read the current screen. Drag on the captured preview to choose an area and read it again. Only an explicit tile tap captures the display, and Android can protect individual screens from capture.
+
+Khatkhan K8, PP-OCRv6 Small, the number model, and the OCR runtime are bundled and run locally. Recognition is intended for printed Persian and requires a current Android System WebView. [Khatkhan](https://github.com/RezaRoustaei/khatkhan)
+
 ## Build from source
 
-Use the complete source bundle from the release page. Requirements are Linux x86_64, JDK 17+, Rust, GNU Make, Zip, Android platform 35, Build Tools 35.0.0, and NDK 28.2.13676358. Set `JAVA_HOME` and `ANDROID_SDK_ROOT`. [Source bundle](https://github.com/bookunt3d/negaresh-android/releases/latest/download/Negaresh-source.tar.gz)
+Use the complete source bundle from the release page. Requirements are Linux x86_64, JDK 17+, Rust, Python 3, GNU Make, Zip, Android platform 35, Build Tools 35.0.0, and NDK 28.2.13676358. Set `JAVA_HOME` and `ANDROID_SDK_ROOT`. [Source bundle](https://github.com/bookunt3d/negaresh-android/releases/latest/download/Negaresh-source.tar.gz)
 
 ```bash
 rustup target add aarch64-linux-android x86_64-linux-android
@@ -41,6 +49,7 @@ tar -xf vendor/ffmpeg-7.1.4.tar.xz -C vendor/ffmpeg --strip-components=1
 export TINYASR_DIR="$PWD/vendor/tinyasr"
 export FFMPEG_DIR="$PWD/vendor/ffmpeg"
 export MODELS_DIR="$PWD/vendor/models"
+export OCR_DIR="$PWD/vendor/ocr"
 ./build-apk.sh
 ```
 

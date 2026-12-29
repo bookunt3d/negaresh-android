@@ -6,6 +6,7 @@ cd "$(dirname "$0")"
 : "${JAVA_HOME:?Set JAVA_HOME to a JDK 17 or newer}"
 : "${TINYASR_DIR:?Set TINYASR_DIR to the TinyASR source}"
 : "${FFMPEG_DIR:?Set FFMPEG_DIR to the FFmpeg source}"
+: "${OCR_DIR:?Set OCR_DIR to the bundled OCR dependency archives under vendor/ocr}"
 : "${MODELS_DIR:?Set MODELS_DIR to the official compressed en-fa, Silero VAD and TinyLID assets}"
 
 export PATH="$JAVA_HOME/bin:$PATH"
@@ -26,6 +27,7 @@ cp "$FFMPEG_DIR/COPYING.LGPLv3" build/package/assets/FFmpeg-COPYING.LGPLv3.txt
 cp licenses/Silero-VAD-MIT.txt build/package/assets/Silero-VAD-MIT.txt
 cp NOTICE.md build/package/assets/NOTICE.md
 cp -R assets/. build/package/assets/
+python3 prepare-ocr.py "$OCR_DIR" build/package/assets/ocr
 
 "$tools/aapt2" compile --dir res -o build/resources.zip
 "$tools/aapt2" link -I "$android" --manifest AndroidManifest.xml \
