@@ -5,7 +5,7 @@ import android.graphics.*;
 import android.view.View;
 
 final class Symbol extends View {
-    enum Shape { HOME, FOLDER, MIC, SETTINGS, WAVE, BACK, LIVE_WAVE, STOP, DOCUMENT, MORE }
+    enum Shape { HOME, FOLDER, MIC, DICTATION_MIC, SETTINGS, WAVE, BACK, LIVE_WAVE, STOP, DOCUMENT, MORE }
     private final Shape shape;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final int color;
@@ -61,6 +61,15 @@ final class Symbol extends View {
                 break;
             case FOLDER:
                 path(canvas, new float[]{3,19,3,6,10,6,12,9,21,9,21,19}, true);
+                break;
+            case DICTATION_MIC:
+                paint.setStyle(Paint.Style.FILL);
+                canvas.drawRoundRect(8, 1.5f, 16, 14.5f, 4, 4, paint);
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(1.9f);
+                canvas.drawArc(4.5f, 4, 19.5f, 18.5f, 0, 180, false, paint);
+                canvas.drawLine(12, 18.5f, 12, 22, paint);
+                canvas.drawLine(8.5f, 22, 15.5f, 22, paint);
                 break;
             case MIC:
                 canvas.drawRoundRect(9,3,15,15,3,3,paint);

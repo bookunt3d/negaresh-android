@@ -1,8 +1,6 @@
 package app.negaresh;
 
 import android.accessibilityservice.AccessibilityService;
-import android.content.ClipData;
-import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -10,7 +8,6 @@ import android.content.res.Configuration;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.os.Build;
-import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
@@ -25,21 +22,14 @@ import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
 import android.widget.FrameLayout;
-import android.widget.LinearLayout;
-import android.widget.TextView;
 import android.widget.Toast;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class DictationService extends AccessibilityService {
-    private static final int SET_TEXT = AccessibilityNodeInfo.ACTION_SET_TEXT;
-    private static final int SET_SELECTION = AccessibilityNodeInfo.ACTION_SET_SELECTION;
-    private static final long SESSION_LIMIT_MS = 5 * 60_000;
     private static DictationService connected;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable refresh = this::refresh;
-    private final Runnable clearCopy = this::clearFallback;
-    private final Runnable timeOut = this::stop;
     private final SharedPreferences.OnSharedPreferenceChangeListener preferencesChanged = (prefs, key) -> {
         if (DictationSetup.ENABLED.equals(key)) schedule();
     };
@@ -48,13 +38,9 @@ public final class DictationService extends AccessibilityService {
     private Context overlayContext;
     private WindowManager windows;
     private WindowManager.LayoutParams layout;
-    private LinearLayout overlay;
     private Ui ui;
     private FrameLayout button;
     private Symbol micIcon;
-    private Symbol stopIcon;
-    private TextView preview;
-    private TextView copy;
     private boolean shown;
     private boolean refreshQueued;
     private boolean left;
@@ -62,21 +48,28 @@ public final class DictationService extends AccessibilityService {
     private int offsetY;
     private int serial;
     private Session session;
-    private String fallback = "";
 
     static final class Session {
         final int id;
         final AccessibilityNodeInfo target;
         final AtomicBoolean end = new AtomicBoolean();
         final AtomicBoolean cancelled = new AtomicBoolean();
-        final StringBuilder recognized = new StringBuilder();
         boolean launching = true;
-        boolean manualPaste;
-        boolean inserted;
+        boolean direct;
+        long editorRestoredAt;
+        boolean wroteText;
+        String preview = "";
+        int previewEnd = -1;
+        String beforePreview = "";
+        String afterPreview = "";
         Session(int id, AccessibilityNodeInfo target) {
             this.id = id;
             this.target = target;
         }
+    }
+
+    @Override public android.accessibilityservice.InputMethod onCreateInputMethod() {
+        return new android.accessibilityservice.InputMethod(this);
     }
 
     static DictationService active() { return connected; }
@@ -98,7 +91,7 @@ public final class DictationService extends AccessibilityService {
         schedule();
     }
 
-    @Override public void onInterrupt() { cancel(false); }
+    @Override public void onInterrupt() { cancel(); }
 
     @Override public void onConfigurationChanged(Configuration configuration) {
         super.onConfigurationChanged(configuration);
@@ -120,15 +113,14 @@ public final class DictationService extends AccessibilityService {
     private void refresh() {
         refreshQueued = false;
         if (!enabled()) {
-            cancel(false);
-            clearFallback();
+            cancel();
             hide();
             return;
         }
         if (session != null && session.launching) return;
         AccessibilityNodeInfo editor = focusedEditor();
         if (session != null && !session.target.equals(editor)) {
-            cancel(true);
+            cancel();
         }
         if (editor == null) {
             hide();
@@ -176,7 +168,10 @@ public final class DictationService extends AccessibilityService {
         String owner = node.getPackageName().toString();
         if (owner.equals("android") || owner.equals("com.android.systemui")
                 || owner.startsWith("com.android.settings") || owner.contains("permissioncontroller")) return false;
-        int type = node.getInputType();
+        return safeInputType(node.getInputType());
+    }
+
+    static boolean safeInputType(int type) {
         int variation = type & InputType.TYPE_MASK_VARIATION;
         int category = type & InputType.TYPE_MASK_CLASS;
         if (category == InputType.TYPE_CLASS_NUMBER && variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD) return false;
@@ -185,81 +180,56 @@ public final class DictationService extends AccessibilityService {
                 && variation != InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD;
     }
 
-    private static boolean supportsInsertion(AccessibilityNodeInfo node) {
-        return (node.getActions() & SET_TEXT) != 0 && (node.getActions() & SET_SELECTION) != 0
-                && node.getTextSelectionStart() >= 0 && node.getTextSelectionEnd() >= 0;
-    }
-
     private void show() {
-        if (overlay == null) createOverlay();
+        if (button == null) createOverlay();
         place();
         if (shown) return;
         try {
-            windows.addView(overlay, layout);
+            windows.addView(button, layout);
             shown = true;
         } catch (WindowManager.BadTokenException | SecurityException error) {
-            // An overlay permission change may race with the window request.
+            // The permission can change before Android attaches the window.
         }
     }
 
     private void hide() {
         if (!shown) return;
         shown = false;
-        if (overlay.isAttachedToWindow()) windows.removeViewImmediate(overlay);
+        if (button.isAttachedToWindow()) windows.removeViewImmediate(button);
     }
 
     private void createOverlay() {
         ui = new Ui(overlayContext);
-        overlay = ui.row();
-        overlay.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
-        overlay.setGravity(Gravity.CENTER_VERTICAL);
-        overlay.setBackground(ui.background(0xff11655d, 0, 28));
-        overlay.setElevation(ui.dp(4));
         button = new FrameLayout(overlayContext);
-        micIcon = new Symbol(overlayContext, Symbol.Shape.MIC, 0xffffffff);
-        stopIcon = new Symbol(overlayContext, Symbol.Shape.STOP, 0xffffffff);
-        FrameLayout.LayoutParams icon = new FrameLayout.LayoutParams(ui.dp(32), ui.dp(32), Gravity.CENTER);
-        button.addView(micIcon, icon);
-        button.addView(stopIcon, new FrameLayout.LayoutParams(icon));
+        button.setElevation(ui.dp(5));
+        button.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        button.setFocusable(true);
+        micIcon = new Symbol(overlayContext, Symbol.Shape.DICTATION_MIC, 0xffffffff);
+        button.addView(micIcon, new FrameLayout.LayoutParams(ui.dp(32), ui.dp(32), Gravity.CENTER));
         button.setOnClickListener(view -> {
             if (session == null) begin();
             else stop();
         });
         button.setOnTouchListener(new Drag());
-        overlay.addView(button, new LinearLayout.LayoutParams(ui.dp(52), ui.dp(52)));
-        preview = ui.label("", 13, 0xffffffff, false);
-        preview.setMaxLines(2);
-        preview.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        overlay.addView(preview, new LinearLayout.LayoutParams(ui.dp(158), -2));
-        copy = ui.label("کپی", 14, 0xffffffff, true);
-        copy.setGravity(Gravity.CENTER);
-        copy.setMinWidth(ui.dp(58));
-        copy.setMinHeight(ui.dp(48));
-        copy.setOnClickListener(v -> {
-            if (fallback.isEmpty()) return;
-            getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("نگارش", fallback));
-            clearFallback();
-            toast("متن کپی شد.");
-        });
-        overlay.addView(copy);
-        layout = new WindowManager.LayoutParams(-2, -2, overlayType, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL, PixelFormat.TRANSLUCENT);
+        layout = new WindowManager.LayoutParams(ui.dp(52), ui.dp(52), overlayType,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN, PixelFormat.TRANSLUCENT);
         layout.gravity = Gravity.TOP | Gravity.LEFT;
-        layout.flags |= WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
         positionY = -1;
-        updateBubble("");
+        updateBubble();
     }
 
-    private void updateBubble(String words) {
-        if (overlay == null) return;
+    private void updateBubble() {
+        if (button == null) return;
         boolean listening = session != null;
-        button.setContentDescription(listening ? "پایان تایپ صوتی" : "شروع تایپ صوتی");
-        micIcon.setVisibility(listening ? View.GONE : View.VISIBLE);
-        stopIcon.setVisibility(listening ? View.VISIBLE : View.GONE);
-        preview.setVisibility(listening ? View.VISIBLE : View.GONE);
-        preview.setText(words.isEmpty() ? "در حال شنیدن" : words);
-        copy.setVisibility(!listening && !fallback.isEmpty() ? View.VISIBLE : View.GONE);
-        place();
+        boolean finishing = listening && session.end.get();
+        button.setContentDescription(finishing ? "در حال پایان تایپ صوتی"
+                : listening ? "پایان تایپ صوتی" : "شروع تایپ صوتی");
+        android.graphics.drawable.GradientDrawable circle = ui.background(
+                finishing ? 0xff495853 : listening ? 0xffa42c40 : 0xff145c52, 0, 26);
+        if (listening) circle.setStroke(ui.dp(2), finishing ? 0xffc1ccc7 : 0xffffbdc7);
+        button.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x33ffffff), circle, null));
     }
 
     private Rect usableScreen() {
@@ -288,7 +258,7 @@ public final class DictationService extends AccessibilityService {
         if (layout == null) return;
         Rect bounds = usableScreen();
         int inset = ui.dp(9);
-        int width = ui.dp(session != null ? 210 : fallback.isEmpty() ? 52 : 110);
+        int width = layout.width;
         int maxY = Math.max(bounds.top + inset, bounds.bottom - ui.dp(62));
         int y = Math.max(bounds.top + inset, Math.min(maxY, positionY < 0 ? maxY - ui.dp(65) : positionY));
         // Overlay gravity is relative to the Android window area. The top inset also keeps
@@ -298,7 +268,7 @@ public final class DictationService extends AccessibilityService {
         layout.x = x;
         layout.y = y;
         if (shown) {
-            try { windows.updateViewLayout(overlay, layout); }
+            try { windows.updateViewLayout(button, layout); }
             catch (IllegalArgumentException | SecurityException error) { hide(); }
         }
     }
@@ -338,10 +308,8 @@ public final class DictationService extends AccessibilityService {
         if (!enabled()) return;
         AccessibilityNodeInfo focused = focusedEditor();
         if (focused == null) return;
-        clearFallback();
         session = new Session(++serial, focused);
-        session.manualPaste = !supportsInsertion(focused);
-        updateBubble("در حال شروع…");
+        updateBubble();
         try {
             if (Build.VERSION.SDK_INT >= 34) {
                 startActivity(new Intent(this, DictationStartActivity.class)
@@ -352,7 +320,6 @@ public final class DictationService extends AccessibilityService {
                 if (Build.VERSION.SDK_INT >= 26) startForegroundService(capture);
                 else startService(capture);
             }
-            main.postDelayed(timeOut, SESSION_LIMIT_MS);
             final int id = session.id;
             main.postDelayed(() -> {
                 if (session != null && session.id == id && session.launching) failed(id);
@@ -370,68 +337,108 @@ public final class DictationService extends AccessibilityService {
         Session pending = session(ticket);
         if (pending == null || pending.end.get() || !enabled()) return false;
         AccessibilityNodeInfo focused = focusedEditor();
-        boolean same = pending.target.equals(focused);
-        release(focused);
-        if (same) {
+        try {
+            if (!pending.target.equals(focused)) return false;
+            DictationEditor.Direct direct = Build.VERSION.SDK_INT >= 33
+                    ? DictationEditor.Direct.forField(this, focused) : null;
+            pending.direct = direct != null && direct.snapshot(0) != null;
+            if (!pending.direct) {
+                // Allow the keyboard connection to resume after the permission bootstrap closes.
+                if (Build.VERSION.SDK_INT >= 33) {
+                    long now = android.os.SystemClock.uptimeMillis();
+                    if (pending.editorRestoredAt == 0) pending.editorRestoredAt = now;
+                    if (now - pending.editorRestoredAt < 450) return false;
+                }
+                if (DictationEditor.accessibilitySnapshot(focused) == null) {
+                    unsupported();
+                    return false;
+                }
+            }
             pending.launching = false;
-            updateBubble(pending.manualPaste ? "متن برای کپی آماده می‌شود" : "");
+            updateBubble();
             schedule();
+            return true;
+        } finally {
+            release(focused);
         }
-        return same;
     }
 
     void partial(int ticket, String words) {
-        if (session(ticket) != null && !session.end.get()) {
-            updateBubble(words.trim());
-        }
+        Session current = session(ticket);
+        if (current != null && !current.end.get() && !words.trim().isEmpty()) write(current, words, true);
     }
 
     void append(int ticket, String words) {
         Session current = session(ticket);
-        if (current == null) return;
-        current.recognized.append(words);
-        if (current.manualPaste) return;
+        if (current != null) write(current, words, false);
+    }
+
+    private void write(Session current, String words, boolean provisional) {
         AccessibilityNodeInfo field = focusedEditor();
         try {
             if (!current.target.equals(field)) {
-                cancel(true);
+                cancel();
                 return;
             }
-            if (!supportsInsertion(field)) {
-                current.manualPaste = true;
+            if (Build.VERSION.SDK_INT < 33 || !current.direct) {
+                field.refresh();
+                if (!safeEditor(field)) {
+                    cancel();
+                    return;
+                }
+            }
+            DictationEditor.Direct direct = Build.VERSION.SDK_INT >= 33 && current.direct
+                    ? DictationEditor.Direct.forField(this, field) : null;
+            DictationEditor.Snapshot state = current.direct
+                    ? direct == null ? null : direct.snapshot(current.preview.length())
+                    : DictationEditor.accessibilitySnapshot(field);
+            if (state == null) {
+                unsupported();
                 return;
             }
-            CharSequence old = field.getText();
-            String before = old == null || Build.VERSION.SDK_INT >= 26 && field.isShowingHintText()
-                    ? "" : old.toString();
-            int start = Math.min(field.getTextSelectionStart(), field.getTextSelectionEnd());
-            int end = Math.max(field.getTextSelectionStart(), field.getTextSelectionEnd());
-            if (end > before.length()) {
-                current.manualPaste = true;
-                return;
+            int start = state.start;
+            int end = state.end;
+            if (!current.preview.isEmpty()) {
+                end = state.start;
+                start = end - current.preview.length();
+                boolean moved = current.previewEnd >= 0 && state.offset >= 0
+                        && current.previewEnd != state.offset + end;
+                // An editor can supply surrounding text without its absolute offset.
+                // Check both neighbors as well as the draft before rewriting at the cursor.
+                if (moved || start < current.beforePreview.length() || end != state.end
+                        || !state.text.regionMatches(start - current.beforePreview.length(), current.beforePreview,
+                                0, current.beforePreview.length())
+                        || !state.text.startsWith(current.preview, start)
+                        || !state.text.startsWith(current.afterPreview, end)) {
+                    cancel();
+                    return;
+                }
             }
-            String chunk = insertion(before, start, end, words);
-            if (chunk.isEmpty()) return;
-            String text = before.substring(0, start) + chunk + before.substring(end);
-            Bundle replacement = new Bundle();
-            replacement.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
-            if (field.getMaxTextLength() >= 0 && text.length() > field.getMaxTextLength()
-                    || !field.performAction(SET_TEXT, replacement)) {
-                current.manualPaste = true;
-                return;
+            String text = insertion(state.text, start, end, words);
+            if (text.isEmpty() && current.preview.isEmpty()) return;
+            if (!text.equals(current.preview) || current.preview.isEmpty()) {
+                boolean inserted = direct == null ? DictationEditor.replace(field, state, start, end, text)
+                        : direct.replace(state, start, end, text);
+                if (!inserted) {
+                    unsupported();
+                    return;
+                }
             }
-            current.inserted = true;
-            int cursor = start + chunk.length();
-            Bundle selection = new Bundle();
-            selection.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, cursor);
-            selection.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, cursor);
-            if (!field.performAction(SET_SELECTION, selection)) {
-                current.manualPaste = true;
-                stop();
+            current.preview = provisional ? text : "";
+            current.previewEnd = state.offset < 0 ? -1 : state.offset + start + text.length();
+            if (provisional) {
+                current.beforePreview = state.text.substring(Math.max(0, start - 24), start);
+                current.afterPreview = state.text.substring(end, Math.min(state.text.length(), end + 24));
             }
+            current.wroteText |= !text.isEmpty();
         } finally {
             release(field);
         }
+    }
+
+    private void unsupported() {
+        cancel();
+        toast("این کادر از درج مستقیم تایپ صوتی پشتیبانی نمی‌کند.");
     }
 
     static String insertion(String before, int start, int end, String words) {
@@ -446,32 +453,29 @@ public final class DictationService extends AccessibilityService {
 
     void stop() {
         if (session == null) return;
-        if (session.launching) {
-            cancel(false);
-        } else {
+        if (session.launching) cancel();
+        else {
             session.end.set(true);
-            updateBubble("در حال آماده‌کردن متن…");
+            updateBubble();
         }
     }
 
     void complete(int ticket) {
         Session current = session(ticket);
         if (current == null) return;
-        if (current.manualPaste) remember(current);
-        if (current.recognized.length() == 0) toast("گفتاری پیدا نشد.");
+        if (!current.wroteText) toast("گفتاری پیدا نشد.");
         close(current);
     }
 
     void failed(int ticket) {
         if (session(ticket) == null) return;
-        cancel(true);
-        toast("ضبط شروع نشد یا قطع شد. کادر متن و مجوز میکروفون را بررسی کن.");
+        cancel();
+        toast("تایپ صوتی شروع نشد یا قطع شد. کادر متن و مجوز میکروفون را بررسی کن.");
     }
 
-    private void cancel(boolean keepText) {
+    private void cancel() {
         if (session == null) return;
         Session current = session;
-        if (keepText && (!current.inserted || current.manualPaste)) remember(current);
         current.cancelled.set(true);
         current.end.set(true);
         close(current);
@@ -480,21 +484,8 @@ public final class DictationService extends AccessibilityService {
     private void close(Session current) {
         session = null;
         release(current.target);
-        main.removeCallbacks(timeOut);
-        updateBubble("");
+        updateBubble();
         schedule();
-    }
-
-    private void remember(Session current) {
-        fallback = current.recognized.toString().trim();
-        main.removeCallbacks(clearCopy);
-        main.postDelayed(clearCopy, 30_000);
-    }
-
-    private void clearFallback() {
-        fallback = "";
-        main.removeCallbacks(clearCopy);
-        updateBubble("");
     }
 
     private static void release(AccessibilityNodeInfo node) {
@@ -506,8 +497,7 @@ public final class DictationService extends AccessibilityService {
     @Override public void onDestroy() {
         if (connected == this) connected = null;
         DictationSetup.preferences(this).unregisterOnSharedPreferenceChangeListener(preferencesChanged);
-        cancel(false);
-        fallback = "";
+        cancel();
         main.removeCallbacksAndMessages(null);
         hide();
         super.onDestroy();

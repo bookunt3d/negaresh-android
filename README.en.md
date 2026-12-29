@@ -26,7 +26,7 @@ Negaresh uses TinyASR for on-device live, recorded, and imported audio transcrip
 
 ## Floating voice typing
 
-The first-run setup walks through microphone access, display over other apps, and the Negaresh voice typing accessibility service. You can try insertion in a sample field or return to setup from Settings. With an editable field focused, tap the draggable microphone bubble to start. Committed words appear at the cursor while the current keyboard stays available. For editors that block direct insertion, stop capture and use the bubble's **Copy** action.
+The first-run setup walks through microphone access, display over other apps, and the Negaresh voice typing accessibility service. You can try insertion in a sample field or return to setup from Settings. With an editable field focused, tap the microphone bubble to start and tap it again to stop. Provisional words are written and revised at the cursor as you speak. Your current keyboard stays available. Negaresh reports when an editor does not support direct insertion.
 
 The microphone starts after a tap and floating capture stops if the focused editor changes. Password fields are excluded. Floating audio and transcripts are processed on-device without a project history. Android 13 and later may require **Allow restricted settings** under the app's system information page for sideloaded builds. Internet access is used for optional model downloads.
 
