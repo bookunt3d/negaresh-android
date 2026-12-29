@@ -1,0 +1,1008 @@
+package app.negaresh;
+
+import android.Manifest;
+import android.app.*;
+import android.content.*;
+import android.graphics.Typeface;
+import android.media.MediaMetadataRetriever;
+import android.media.MediaPlayer;
+import android.media.PlaybackParams;
+import android.net.Uri;
+import android.os.*;
+import android.provider.OpenableColumns;
+import android.text.*;
+import android.view.View;
+import android.view.WindowInsets;
+import android.widget.*;
+
+import java.io.*;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
+
+public final class StudioActivity extends Activity {
+    static final String PICK_FILES = "app.negaresh.PICK_FILES";
+    private static final int FILES=31, LOAD=32, SAVE=33, PACK=34;
+    private final Handler uiThread = new Handler(Looper.getMainLooper());
+    private final ExecutorService tasks = Executors.newSingleThreadExecutor();
+    private Projects projects;
+    private ModelPacks packs;
+    private Ui ui;
+    private LinearLayout root;
+    private LinearLayout content;
+    private Projects.Entry entry;
+    private int tab;
+    private boolean dirty;
+    private boolean changesListening;
+    private String filter = "";
+    private String projectFilter = "";
+    private String preset = "عمومی";
+    private ModelPacks.Pack importing;
+    private int exportFormat;
+    private Projects.Entry exportEntry;
+    private MediaPlayer player;
+    private SeekBar seek;
+    private Button play;
+    private TextView position;
+    private boolean playerReady;
+    private boolean seeking;
+    private double loopStart;
+    private double loopEnd;
+    private float speed = 1;
+    private int textSize = 18;
+
+    private final Runnable saveTask = this::persist;
+    private final BroadcastReceiver projectUpdates = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            String changed = intent.getStringExtra(ConversionService.EXTRA_PROJECT);
+            if (tab == 0) refreshLibrary();
+            if (tab == 1 && entry != null && entry.id.equals(changed) && isBusy(entry)) showProject(entry.id);
+        }
+    };
+
+    @Override protected void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        projects = new Projects(this);
+        packs = new ModelPacks(this);
+        textSize = preferences().getInt("textSize", 18);
+        IntentFilter updates = new IntentFilter(ConversionService.ACTION_UPDATE);
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(projectUpdates, updates, Context.RECEIVER_NOT_EXPORTED);
+        else registerReceiver(projectUpdates, updates);
+        changesListening = true;
+        showLibrary();
+        reconcile();
+        if (saved == null) handle(getIntent());
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handle(intent);
+    }
+
+    private void handle(Intent intent) {
+        String project = intent.getStringExtra(ConversionService.EXTRA_PROJECT);
+        if (intent.getBooleanExtra("settings",false)) {
+            showSettings();
+        } else if (project != null) {
+            showProject(project);
+        } else if (PICK_FILES.equals(intent.getAction())) {
+            chooseFiles();
+        } else if (Intent.ACTION_SEND.equals(intent.getAction()) ||
+                Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction()) || Intent.ACTION_VIEW.equals(intent.getAction())) {
+            List<Uri> files = collect(intent);
+            if (!files.isEmpty()) intake(files);
+        }
+    }
+
+    private android.content.SharedPreferences preferences() {
+        return getSharedPreferences("studio", MODE_PRIVATE);
+    }
+
+    private void frame(String title, String subtitle) {
+        ui = new Ui(this);
+        root = ui.column();
+        root.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+        root.setBackgroundColor(ui.paper);
+        root.setPadding(ui.dp(18), ui.dp(15), ui.dp(18), 0);
+        if (Build.VERSION.SDK_INT >= 30) {
+            getWindow().setDecorFitsSystemWindows(false);
+            root.setOnApplyWindowInsetsListener((view, insets) -> {
+                android.graphics.Insets edge = insets.getInsets(WindowInsets.Type.systemBars()
+                        | WindowInsets.Type.displayCutout());
+                view.setPadding(ui.dp(18) + edge.left, ui.dp(15) + edge.top,
+                        ui.dp(18) + edge.right, edge.bottom);
+                return insets;
+            });
+            android.view.WindowInsetsController controller = getWindow().getInsetsController();
+            if (controller != null) {
+                int flags = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                controller.setSystemBarsAppearance(preferences().getBoolean("dark", false) ? 0 : flags, flags);
+            }
+        }
+        getWindow().setNavigationBarColor(ui.paper);
+        getWindow().setStatusBarColor(ui.paper);
+        root.addView(ui.label(title, 25, ui.ink, true));
+        if (!subtitle.isEmpty()) root.addView(ui.label(subtitle, 14, ui.muted, false));
+        ui.gap(root, 12);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        content = ui.column();
+        content.setPadding(0, 0, 0, ui.dp(20));
+        scroll.addView(content);
+        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        LinearLayout navigation = ui.row();
+        navigation.setPadding(0, ui.dp(6), 0, ui.dp(8));
+        ui.cell(navigation, ui.button("کتابخانه", tab == 0, this::showLibrary));
+        ui.cell(navigation, ui.button("میکروفون", false, () -> {
+            persist();
+            startActivity(new Intent(this, MainActivity.class).putExtra(MainActivity.OPEN_LIVE, true));
+        }));
+        ui.cell(navigation, ui.button("زبان‌ها و تنظیمات", tab == 2, this::showSettings));
+        root.addView(navigation);
+        setContentView(root);
+    }
+
+    private LinearLayout list;
+
+    private void showLibrary() {
+        persist();
+        releasePlayer();
+        entry = null;
+        tab = 0;
+        frame("کتابخانهٔ نگارش", "پروژه‌ها و متن‌ها روی همین دستگاه");
+        LinearLayout controls = ui.row();
+        ui.cell(controls, ui.button("افزودن فایل", true, this::chooseFiles));
+        ui.cell(controls, ui.button("وارد کردن پروژه", false, () -> pick(LOAD, "*/*", false)));
+        content.addView(controls);
+        ui.gap(content, 12);
+        EditText query = ui.field(filter, "جست‌وجو در عنوان و متن پروژه‌ها", false);
+        content.addView(query);
+        ui.gap(content, 12);
+        list = ui.column();
+        content.addView(list);
+        listen(query, value -> { filter = value; refreshLibrary(); });
+        refreshLibrary();
+    }
+
+    private void refreshLibrary() {
+        if (tab != 0 || list == null) return;
+        list.removeAllViews();
+        String needle = filter.trim().toLowerCase(Locale.ROOT);
+        for (Projects.Entry item : projects.all()) {
+            if (!(item.title + "\n" + item.transcript()).toLowerCase(Locale.ROOT).contains(needle)) continue;
+            LinearLayout card = ui.card();
+            card.addView(ui.label(item.title, 17, ui.ink, true));
+            String info = state(item.state) + " · " + ModelPacks.languageName(item.language)
+                    + " · " + item.segments.size() + " بند";
+            card.addView(ui.label(info, 13, ui.muted, false));
+            if (!item.segments.isEmpty()) {
+                TextView preview = ui.label(item.segments.get(0).text, 14, ui.ink, false);
+                preview.setMaxLines(2);
+                preview.setEllipsize(TextUtils.TruncateAt.END);
+                card.addView(preview);
+            }
+            card.setClickable(true);
+            card.setFocusable(true);
+            card.setOnClickListener(view -> showProject(item.id));
+            list.addView(card);
+            ui.gap(list, 9);
+        }
+        if (list.getChildCount() == 0) list.addView(ui.label(needle.isEmpty()
+                ? "هنوز پروژه‌ای نداری. یک فایل باز کن یا از میکروفون شروع کن."
+                : "پروژه‌ای با این عبارت پیدا نشد.", 15, ui.muted, false));
+    }
+
+    private static boolean isBusy(Projects.Entry value) {
+        return "queued".equals(value.state) || "running".equals(value.state);
+    }
+
+    private static String state(String value) {
+        switch (value) {
+            case "queued": return "در صف";
+            case "running": return "در حال پردازش";
+            case "stopped": return "متوقف‌شده";
+            case "error": return "تبدیل انجام نشد";
+            case "done": return "آماده";
+            default: return "پیش‌نویس";
+        }
+    }
+
+    private void chooseFiles() { pick(FILES, "*/*", true); }
+
+    private void pick(int request, String type, boolean multiple) {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType(type).putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple);
+        startActivityForResult(intent, request);
+    }
+
+    private List<Uri> collect(Intent data) {
+        List<Uri> result = new ArrayList<>();
+        ClipData clips = data.getClipData();
+        if (clips != null) {
+            for (int i = 0; i < clips.getItemCount(); i++) {
+                Uri uri = clips.getItemAt(i).getUri();
+                if (uri != null && "content".equals(uri.getScheme())) result.add(uri);
+            }
+        }
+        Uri single = data.getData();
+        if (single == null && Intent.ACTION_SEND.equals(data.getAction())) single = data.getParcelableExtra(Intent.EXTRA_STREAM);
+        if (single != null && "content".equals(single.getScheme()) && !result.contains(single)) result.add(single);
+        if (result.isEmpty() && Intent.ACTION_SEND_MULTIPLE.equals(data.getAction())) {
+            ArrayList<Uri> streams = data.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+            if (streams != null) for (Uri uri : streams) {
+                if (uri != null && "content".equals(uri.getScheme()) && !result.contains(uri)) result.add(uri);
+            }
+        }
+        return result;
+    }
+
+    private String displayName(Uri uri) {
+        try (android.database.Cursor c = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME},
+                null, null, null)) {
+            if (c != null && c.moveToFirst() && !c.isNull(0)) return c.getString(0);
+        } catch (RuntimeException ignored) { }
+        return "فایل صوتی";
+    }
+
+    private void intake(List<Uri> files) {
+        try {
+            String[] codes = packs.languages();
+            String[] names = new String[codes.length];
+            for (int i=0; i<codes.length; i++) names[i]=ModelPacks.languageName(codes[i]);
+            LinearLayout form = dialogForm();
+            Spinner language = new Spinner(this);
+            language.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, names));
+            String active = preferences().getString("presetLanguage", "auto");
+            for (int i=0;i<codes.length;i++) if (codes[i].equals(active)) language.setSelection(i);
+            form.addView(ui.label("زبان گفتار",14,ui.muted,true));
+            form.addView(language);
+            EditText glossary = ui.field(preferences().getString("glossary", ""), "اسم‌ها و واژه‌های مهم", true);
+            form.addView(glossary);
+            CheckBox keep = checkbox("صدا برای بازبینی نگه داشته شود", preferences().getBoolean("keep", true));
+            CheckBox stereo = checkbox("دو گوینده روی کانال‌های جداگانهٔ چپ و راست", false);
+            form.addView(keep);
+            form.addView(stereo);
+            EditText from = numeric("", "شروع بازه، ثانیه");
+            EditText until = numeric("", "پایان بازه، ثانیه");
+            if (files.size() == 1) {
+                form.addView(from);
+                form.addView(until);
+                addSourcePreview(form, files.get(0));
+            }
+            new AlertDialog.Builder(this).setTitle("تبدیل " + files.size() + " فایل").setView(scrollForm(form))
+                    .setNegativeButton("انصراف", null).setPositiveButton("افزودن به صف", (dialog, button) -> {
+                        try {
+                            double start = seconds(from);
+                            double end = seconds(until);
+                            if (end > 0 && end <= start) throw new IllegalArgumentException("range");
+                            for (Uri audio : files) {
+                                try { getContentResolver().takePersistableUriPermission(audio,
+                                        Intent.FLAG_GRANT_READ_URI_PERMISSION); } catch (SecurityException ignored) { }
+                                Projects.Entry project = projects.create(displayName(audio));
+                                project.origin = audio.toString();
+                                project.language = codes[language.getSelectedItemPosition()];
+                                project.glossary = glossary.getText().toString();
+                                project.keep = keep.isChecked();
+                                project.stereo = stereo.isChecked();
+                                project.trimStart = start;
+                                project.trimEnd = end;
+                                enqueue(project);
+                            }
+                            showLibrary();
+                            if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                                requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 35);
+                            }
+                        } catch (IOException | RuntimeException error) { toast("افزودن فایل به صف انجام نشد."); }
+                    }).show();
+        } catch (IOException error) { toast("فهرست زبان‌ها آماده نیست."); }
+    }
+
+    private void addSourcePreview(LinearLayout form, Uri uri) {
+        form.addView(ui.button("بررسی و پیش‌شنیدن صدا", false, () -> {
+            ProgressDialog pending = ProgressDialog.show(this, "بررسی صدا",
+                    "در حال خواندن موج صوتی…", true, false);
+            tasks.execute(() -> {
+                File source = null;
+                try {
+                    source = File.createTempFile("preview-", ".audio", getCacheDir());
+                    try (InputStream in = getContentResolver().openInputStream(uri);
+                         OutputStream out = new FileOutputStream(source)) {
+                        if (in == null) throw new IOException("Audio unavailable");
+                        ModelPacks.copy(in, out, Projects.MAX_AUDIO);
+                    }
+                    float[] waveform = Transcriber.inspect(source);
+                    runOnUiThread(() -> {
+                        if (isDestroyed()) return;
+                        pending.dismiss();
+                        showWave(uri,waveform);
+                    });
+                } catch (IOException | RuntimeException | LinkageError error) {
+                    runOnUiThread(() -> {
+                        if (!isDestroyed()) { pending.dismiss(); toast("بررسی این فایل ممکن نبود."); }
+                    });
+                } finally {
+                    if (source != null) source.delete();
+                }
+            });
+        }));
+    }
+
+    private void showWave(Uri uri, float[] analysis) {
+        LinearLayout form = dialogForm();
+        form.addView(ui.label("مدت بررسی‌شده " + stamp(analysis[0]), 15, ui.ink, true));
+        View wave = new View(this) {
+            final android.graphics.Paint paint = new android.graphics.Paint(3);
+            @Override protected void onDraw(android.graphics.Canvas canvas) {
+                paint.setColor(ui.accent);
+                float step=(float)getWidth()/(analysis.length-4), center=getHeight()/2f;
+                paint.setStrokeWidth(Math.max(1,step*.55f));
+                for(int i=4;i<analysis.length;i++){
+                    float height=Math.max(1,Math.min(1,analysis[i])*center);
+                    float x=(i-4+.5f)*step;
+                    canvas.drawLine(x,center-height,x,center+height,paint);
+                }
+            }
+        };
+        wave.setContentDescription("شکل موج شدت صدا");
+        form.addView(wave,new LinearLayout.LayoutParams(-1,ui.dp(90)));
+        if (analysis[2] > .003) form.addView(ui.label("بخش‌هایی از صدا اشباع شده‌اند.",14,ui.muted,false));
+        if (analysis[3] < .012) form.addView(ui.label("سطح میانگین صدا ضعیف است.",14,ui.muted,false));
+        MediaPlayer sample = MediaPlayer.create(this,uri);
+        if (sample != null) {
+            form.addView(ui.button("پخش نمونه",false,()->{
+                if(sample.isPlaying())sample.pause(); else sample.start();
+            }));
+        }
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("موج و کیفیت صدا").setView(form)
+                .setPositiveButton("بستن",null).create();
+        if(sample!=null)dialog.setOnDismissListener(x->sample.release());
+        dialog.show();
+    }
+
+    private void reconcile() {
+        for (Projects.Entry project : projects.all()) {
+            if (isBusy(project) && !ConversionService.scheduled(project.id)
+                    && !MainActivity.currentMicrophone(project.id)) {
+                project.state = "stopped";
+                try { projects.save(project); } catch (IOException ignored) { }
+            }
+        }
+        refreshLibrary();
+    }
+
+    private void enqueue(Projects.Entry project) throws IOException {
+        project.state = "queued";
+        projects.save(project);
+        Intent service = new Intent(this, ConversionService.class)
+                .putExtra(ConversionService.EXTRA_PROJECT, project.id);
+        ConversionService.reserve(project.id);
+        try {
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(service);
+            else startService(service);
+        } catch (RuntimeException failure) {
+            ConversionService.release(project.id);
+            project.state="stopped";
+            projects.save(project);
+            throw failure;
+        }
+    }
+
+    private void showProject(String id) {
+        persist();
+        if (entry == null || !entry.id.equals(id)) projectFilter="";
+        try { entry = projects.read(id); }
+        catch (IOException | IllegalArgumentException error) { showLibrary(); toast("پروژه در دسترس نیست."); return; }
+        releasePlayer();
+        tab = 1;
+        frame(entry.title, state(entry.state) + " · " + ModelPacks.languageName(entry.language));
+        Projects.Entry project = entry;
+        if (isBusy(project)) {
+            content.addView(ui.button("توقف پردازش", false, () -> startService(
+                    new Intent(this, ConversionService.class).setAction(ConversionService.ACTION_STOP)
+                            .putExtra(ConversionService.EXTRA_PROJECT, project.id))));
+        } else {
+            LinearLayout actions = ui.row();
+            ui.cell(actions, ui.button("خروجی", true, this::chooseExport));
+            ui.cell(actions, ui.button("یادداشت جلسه", false, this::meetingNotes));
+            ui.cell(actions, ui.button("گزینه‌ها", false, this::projectOptions));
+            content.addView(actions);
+        }
+        ui.gap(content, 8);
+        if (projects.audio(id).isFile() && !isBusy(project)) addPlayer(project);
+        if (!project.marks.isEmpty()) {
+            ui.gap(content, 8);
+            content.addView(ui.button("نشانک‌ها · " + project.marks.size(), false, () -> listMarks(project)));
+        }
+        ui.gap(content, 8);
+        EditText query = ui.field(projectFilter, "جست‌وجو در این متن", false);
+        content.addView(query);
+        ui.gap(content, 8);
+        LinearLayout segments = ui.column();
+        content.addView(segments);
+        listen(query, value -> { projectFilter = value; renderSegments(segments); });
+        renderSegments(segments);
+    }
+
+    private void renderSegments(LinearLayout container) {
+        Projects.Entry project = entry;
+        container.removeAllViews();
+        String needle = projectFilter.trim().toLowerCase(Locale.ROOT);
+        for (Projects.Segment segment : project.segments) {
+            if (!(segment.text + segment.speaker).toLowerCase(Locale.ROOT).contains(needle)) continue;
+            LinearLayout card = ui.card();
+            LinearLayout strip = ui.row();
+            ui.cell(strip, ui.button(stamp(segment.start), false, () -> playAt(segment.start, 0)));
+            if (!isBusy(project)) {
+                ui.cell(strip, ui.button(segment.speaker.isEmpty() ? "گوینده" : segment.speaker,
+                        false, () -> speaker(segment, card)));
+                ui.cell(strip, ui.button("بازبینی", false, () -> segmentOptions(segment)));
+            }
+            card.addView(strip);
+            if (isBusy(project)) {
+                card.addView(ui.label(segment.text, textSize, ui.ink, false));
+            } else {
+                EditText edit = ui.field(segment.text, "متن بند", true);
+                edit.setTextSize(textSize);
+                edit.setLineSpacing(ui.dp(4), 1.1f);
+                card.addView(edit);
+                listen(edit, value -> { segment.text = value; changed(); });
+            }
+            container.addView(card);
+            ui.gap(container, 8);
+        }
+        if (container.getChildCount() == 0) {
+            container.addView(ui.label(needle.isEmpty() ? "هنوز متنی برای نمایش وجود ندارد."
+                    : "بندی با این عبارت پیدا نشد.", 15, ui.muted, false));
+        }
+    }
+
+    private void addPlayer(Projects.Entry project) {
+        LinearLayout playerCard = ui.card();
+        LinearLayout row = ui.row();
+        ui.cell(row, ui.button("۵ ثانیه عقب", false, () -> {
+            if (playerReady) player.seekTo(Math.max(0, player.getCurrentPosition()-5000));
+        }));
+        play = ui.button("پخش", true, this::togglePlayer);
+        ui.cell(row, play);
+        ui.cell(row, ui.button("سرعت", false, this::chooseSpeed));
+        playerCard.addView(row);
+        seek = new SeekBar(this);
+        seek.setMax(1000);
+        position = ui.label("۰:۰۰", 13, ui.muted, false);
+        playerCard.addView(seek);
+        playerCard.addView(position);
+        seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar bar,int p,boolean fromUser) {
+                if (fromUser && playerReady) position.setText(stamp(player.getDuration()*p/1000000.0));
+            }
+            @Override public void onStartTrackingTouch(SeekBar bar) { seeking=true; }
+            @Override public void onStopTrackingTouch(SeekBar bar) {
+                seeking=false;
+                if (playerReady) {
+                    loopEnd=0;
+                    player.seekTo((int)(player.getDuration() * (bar.getProgress()/1000.0)));
+                }
+            }
+        });
+        content.addView(playerCard);
+        try {
+            MediaPlayer preview = new MediaPlayer();
+            player = preview;
+            preview.setDataSource(projects.audio(project.id).getAbsolutePath());
+            preview.setOnPreparedListener(result -> {
+                if (player != result) return;
+                playerReady = true;
+                uiThread.post(tick);
+            });
+            preview.setOnCompletionListener(result -> { if (play != null) play.setText("پخش"); });
+            preview.setOnErrorListener((result, why, detail) -> {
+                toast("پیش‌شنیدن این فرمت روی دستگاه ممکن نیست.");
+                releasePlayer();
+                return true;
+            });
+            preview.prepareAsync();
+        } catch (IOException | RuntimeException error) { releasePlayer(); }
+    }
+
+    private final Runnable tick = new Runnable() {
+        @Override public void run() {
+            if (!playerReady || player == null) return;
+            int duration = player.getDuration(), time = player.getCurrentPosition();
+            if (loopEnd > 0 && player.isPlaying() && time >= loopEnd*1000) player.seekTo((int)(loopStart*1000));
+            if (duration > 0 && !seeking) seek.setProgress((int)(1000.0*time/duration));
+            if (!seeking) position.setText(stamp(time/1000.0) + " / " + stamp(duration/1000.0));
+            uiThread.postDelayed(this, 250);
+        }
+    };
+
+    private void playAt(double at, double repeatTo) {
+        if (!playerReady) { toast("صدا برای پخش در دسترس نیست."); return; }
+        loopStart=at;
+        loopEnd=repeatTo;
+        player.seekTo((int)(at*1000));
+        player.start();
+        player.setPlaybackParams(new PlaybackParams().setSpeed(speed));
+        play.setText("مکث");
+    }
+
+    private void togglePlayer() {
+        if (!playerReady) { toast("صدا در دسترس نیست."); return; }
+        if (player.isPlaying()) {
+            player.pause();
+            play.setText("پخش");
+        } else playAt(player.getCurrentPosition()/1000.0,0);
+    }
+
+    private void chooseSpeed() {
+        String[] names = {"۰٫۶۵×","۰٫۸×","۱×","۱٫۲۵×","۱٫۵×"};
+        float[] values = {.65f,.8f,1,1.25f,1.5f};
+        new AlertDialog.Builder(this).setTitle("سرعت پخش").setItems(names,(dialog,choice)->{
+            speed = values[choice];
+            if (playerReady && player.isPlaying()) player.setPlaybackParams(new PlaybackParams().setSpeed(speed));
+        }).show();
+    }
+
+    private void releasePlayer() {
+        uiThread.removeCallbacks(tick);
+        playerReady = false;
+        loopEnd = 0;
+        if (player != null) {
+            player.release();
+            player = null;
+        }
+    }
+
+    private void listMarks(Projects.Entry project) {
+        String[] times = new String[project.marks.size()];
+        for (int i=0;i<times.length;i++) times[i]=stamp(project.marks.get(i));
+        new AlertDialog.Builder(this).setTitle("نشانک‌ها").setItems(times,
+                (dialog, choice) -> playAt(project.marks.get(choice), 0)).show();
+    }
+
+    private void speaker(Projects.Segment segment, LinearLayout card) {
+        EditText text = ui.field(segment.speaker, "نام یا برچسب گوینده", false);
+        new AlertDialog.Builder(this).setTitle("گویندهٔ این بند").setView(wrap(text))
+                .setNegativeButton("انصراف", null).setPositiveButton("ذخیره", (d,b)->{
+                    segment.speaker=text.getText().toString().trim();
+                    ((Button)((LinearLayout)card.getChildAt(0)).getChildAt(1)).setText(
+                            segment.speaker.isEmpty() ? "گوینده" : segment.speaker);
+                    changed();
+                }).show();
+    }
+
+    private void segmentOptions(Projects.Segment segment) {
+        String[] actions={"پخش تکراری این بند","تبدیل دوبارهٔ این بازه","اصلاح نویسه‌های فارسی"};
+        new AlertDialog.Builder(this).setTitle("بازبینی بند").setItems(actions,(dialog,choice)->{
+            if (choice==0) playAt(segment.start, Math.max(segment.end,segment.start+.5));
+            else if (choice==1) redo(segment);
+            else {
+                String text = segment.text;
+                String corrected = text.replace('ي','ی').replace('ك','ک')
+                        .replaceAll("(^|\\s)(نمی|می) +(?=[\\p{IsArabic}])", "$1$2‌")
+                        .replaceAll("[ \\t]+([،؛؟])", "$1");
+                compare(segment, corrected, "پیش‌نمایش اصلاح");
+            }
+        }).show();
+    }
+
+    private void redo(Projects.Segment segment) {
+        Projects.Entry project=entry;
+        if (!projects.audio(project.id).isFile()) { toast("برای تبدیل دوباره به صدای پروژه نیاز است."); return; }
+        chooseLanguage(code -> {
+            StringBuilder alternative = new StringBuilder();
+            AtomicBoolean stop = new AtomicBoolean();
+            ProgressDialog busy = ProgressDialog.show(this, "تبدیل دوباره", "در حال پردازش همین بازه…", true, true,
+                    dialog -> stop.set(true));
+            tasks.execute(() -> {
+                try {
+                    Transcriber.Events events = new TextEvents() {
+                        @Override public void append(String words) { alternative.append(words); }
+                    };
+                    int channel = project.stereo && segment.speaker.equals("گویندهٔ ۱") ? 1
+                            : project.stereo && segment.speaker.equals("گویندهٔ ۲") ? 2 : 0;
+                    new Transcriber(this).transcribeFile(projects.audio(project.id), code, project.glossary,
+                            segment.start, Math.max(segment.start+.4,segment.end), channel, stop, events);
+                    runOnUiThread(() -> {
+                        if (isDestroyed()) return;
+                        busy.dismiss();
+                        if (stop.get() || entry != project) return;
+                        if (alternative.length()==0) toast("در این بازه گفتاری پیدا نشد.");
+                        else compare(segment, alternative.toString(), "مقایسهٔ نتیجه");
+                    });
+                } catch (Exception | LinkageError error) {
+                    runOnUiThread(() -> { if (!isDestroyed()) { busy.dismiss(); toast("تبدیل دوباره انجام نشد."); } });
+                }
+            });
+        });
+    }
+
+    private void compare(Projects.Segment segment, String alternative, String title) {
+        String previous = segment.text;
+        if (previous.equals(alternative)) { toast("متن تغییری نکرد."); return; }
+        new AlertDialog.Builder(this).setTitle(title)
+                .setMessage("متن فعلی\n" + previous + "\n\nمتن پیشنهادی\n" + alternative)
+                .setNegativeButton("حفظ متن فعلی", null).setPositiveButton("جایگزینی", (dialog, item)->{
+                    segment.text=alternative;
+                    changed();
+                    String id=entry.id;
+                    persist();
+                    showProject(id);
+                    new AlertDialog.Builder(this).setMessage("جایگزینی ذخیره شد.")
+                            .setNegativeButton("برگرداندن متن قبلی", (d,b)->{
+                                try {
+                                    Projects.Entry restored=projects.read(id);
+                                    for (Projects.Segment part : restored.segments) {
+                                        if (part.start==segment.start && part.end==segment.end
+                                                && part.text.equals(alternative)) { part.text=previous; break; }
+                                    }
+                                    projects.save(restored);
+                                    showProject(id);
+                                } catch (IOException error) { toast("برگرداندن انجام نشد."); }
+                            }).setPositiveButton("تمام",null).show();
+                }).show();
+    }
+
+    private void meetingNotes() {
+        LinearLayout form = dialogForm();
+        StringBuilder copy = new StringBuilder();
+        for (Projects.Segment item : entry.segments) {
+            String text = item.text.toLowerCase(Locale.ROOT);
+            if (!text.matches("(?s).*(تصمیم|قرار شد|پیگیری|موظف|اقدام|تا فردا|باید|action item|we agreed|follow up|we need to|deadline|assigned).*")) continue;
+            Button note = ui.button(stamp(item.start) + "  " + item.text, false,
+                    () -> { if (notesDialog != null) notesDialog.dismiss(); playAt(item.start,0); });
+            note.setMaxLines(4);
+            form.addView(note);
+            ui.gap(form, 6);
+            copy.append(stamp(item.start)).append(" ").append(item.text).append('\n');
+        }
+        if (copy.length() == 0) form.addView(ui.label("عبارت مشخصی برای تصمیم یا اقدام پیدا نشد.",15,ui.muted,false));
+        ScrollView scroller = new ScrollView(this);
+        scroller.addView(form);
+        notesDialog = new AlertDialog.Builder(this).setTitle("بندهای پیشنهادی جلسه").setView(scroller)
+                .setNegativeButton("بستن",null)
+                .setPositiveButton("کپی", (d,b)->clipboard(copy.toString())).show();
+    }
+
+    private AlertDialog notesDialog;
+
+    private void projectOptions() {
+        Projects.Entry project = entry;
+        String[] options = {"تغییر عنوان", "کپی متن", "تبدیل دوبارهٔ کل فایل", "حذف صدا", "حذف پروژه"};
+        new AlertDialog.Builder(this).setTitle("گزینه‌های پروژه").setItems(options,(dialog,choice)->{
+            if (choice==0) {
+                EditText title=ui.field(project.title,"عنوان",false);
+                new AlertDialog.Builder(this).setTitle("عنوان پروژه").setView(wrap(title))
+                        .setPositiveButton("ذخیره",(d,b)->{
+                            project.title=title.getText().toString().trim();
+                            if(project.title.isEmpty())project.title="بی‌عنوان";
+                            changed(); showProject(project.id);
+                        }).setNegativeButton("انصراف",null).show();
+            } else if (choice==1) clipboard(project.transcript());
+            else if (choice==2) {
+                if (!projects.audio(project.id).isFile() && project.origin.isEmpty()) {
+                    toast("صدا در دسترس نیست."); return;
+                }
+                chooseLanguage(code -> new AlertDialog.Builder(this).setTitle("تبدیل دوبارهٔ فایل")
+                        .setMessage("با شروع نتیجهٔ جدید، متن و ویرایش‌های فعلی جایگزین می‌شوند.")
+                        .setNegativeButton("انصراف",null).setPositiveButton("تبدیل",(d,b)->{
+                            try { project.language=code; enqueue(project); showProject(project.id); }
+                            catch (IOException error) { toast("پروژه به صف اضافه نشد."); }
+                        }).show());
+            } else confirmDeletion(project, choice==4);
+        }).show();
+    }
+
+    private void confirmDeletion(Projects.Entry project, boolean entire) {
+        new AlertDialog.Builder(this).setTitle(entire ? "حذف پروژه" : "حذف صدای پروژه")
+                .setMessage(entire ? "صدا، متن و ویرایش‌های این پروژه پاک می‌شوند."
+                        : "متن می‌ماند و پیش‌شنیدن و تبدیل دوبارهٔ این فایل در دسترس نخواهد بود.")
+                .setNegativeButton("انصراف",null).setPositiveButton("حذف",(d,b)->{
+                    try {
+                        releasePlayer();
+                        if (entire) {
+                            dirty=false;
+                            projects.remove(project.id);
+                            showLibrary();
+                        } else {
+                            File audio=projects.audio(project.id);
+                            if (audio.exists() && !audio.delete()) throw new IOException("Unable to delete audio");
+                            project.keep=false; project.origin="";
+                            changed(); showProject(project.id);
+                        }
+                    } catch (IOException error) { toast("حذف انجام نشد."); }
+                }).show();
+    }
+
+    private void chooseExport() {
+        if (entry == null) return;
+        String active=preferences().getString("preset","عمومی");
+        int suggested=active.equals("ویدیو")?3:active.equals("جلسه")?1:0;
+        new AlertDialog.Builder(this).setTitle("قالب خروجی").setSingleChoiceItems(Export.TYPES,suggested,(dialog,choice)->{
+            dialog.dismiss();
+            persist();
+            exportFormat=choice;
+            exportEntry=entry;
+            String title=entry.title.replaceAll("[/\\\\:*?\"<>|]","-");
+            startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType(Export.MIME[choice]).putExtra(Intent.EXTRA_TITLE,title+"."+Export.EXTENSIONS[choice]), SAVE);
+        }).show();
+    }
+
+    private void showSettings() {
+        persist();
+        releasePlayer();
+        tab=2;
+        entry=null;
+        frame("زبان‌ها و تنظیمات", "بسته‌ها فقط یک‌بار دریافت می‌شوند");
+        LinearLayout options=ui.card();
+        CheckBox dark=checkbox("ظاهر تیره", preferences().getBoolean("dark",false));
+        dark.setOnCheckedChangeListener((button,checked)->{
+            preferences().edit().putBoolean("dark",checked).apply();
+            showSettings();
+        });
+        CheckBox keep=checkbox("نگهداری صدا به‌صورت پیش‌فرض",preferences().getBoolean("keep",true));
+        keep.setOnCheckedChangeListener((button,checked)->preferences().edit().putBoolean("keep",checked).apply());
+        options.addView(dark);
+        options.addView(keep);
+        LinearLayout typography=ui.row();
+        ui.cell(typography,ui.button("اندازهٔ متن · "+textSize,false,this::chooseTextSize));
+        ui.cell(typography,ui.button("قالب و واژه‌نامه",false,this::templates));
+        options.addView(typography);
+        content.addView(options);
+        ui.gap(content,12);
+        content.addView(ui.label("فارسی و English همراه برنامه",16,ui.ink,true));
+        EditText search=ui.field("","جست‌وجوی زبان یا کد",false);
+        ui.gap(content,7);
+        content.addView(search);
+        ui.gap(content,7);
+        LinearLayout available=ui.column();
+        content.addView(available);
+        listen(search, value->renderPacks(available,value));
+        renderPacks(available,"");
+    }
+
+    private void chooseTextSize() {
+        int[] sizes={16,18,20,22,24,28};
+        String[] names={"۱۶","۱۸","۲۰","۲۲","۲۴","۲۸"};
+        new AlertDialog.Builder(this).setTitle("اندازهٔ متن پیاده‌شده").setItems(names,(d,i)->{
+            textSize=sizes[i];preferences().edit().putInt("textSize",textSize).apply();showSettings();
+        }).show();
+    }
+
+    private void templates() {
+        String[] templates={"عمومی","مصاحبه","جلسه","ویدیو"};
+        new AlertDialog.Builder(this).setTitle("قالب کار").setItems(templates,(dialog,index)->{
+            preset=templates[index];
+            LinearLayout form=dialogForm();
+            EditText words=ui.field(preferences().getString("words-"+preset,""),"اسم‌ها و اصطلاحات، هر مورد یک خط",true);
+            form.addView(words);
+            String[] codes;
+            try { codes=packs.languages(); }
+            catch(IOException error) { toast("فهرست زبان‌ها در دسترس نیست."); return; }
+            String[] names=new String[codes.length];
+            for(int i=0;i<codes.length;i++)names[i]=ModelPacks.languageName(codes[i]);
+            Spinner language=new Spinner(this);
+            language.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,names));
+            String saved=preferences().getString("lang-"+preset,"auto");
+            for(int i=0;i<codes.length;i++)if(codes[i].equals(saved))language.setSelection(i);
+            form.addView(ui.label("زبان پیش‌فرض",14,ui.muted,true));
+            form.addView(language);
+            CheckBox keep=checkbox("صدا برای بازبینی نگه داشته شود",preferences().getBoolean("keep-"+preset,true));
+            form.addView(keep);
+            new AlertDialog.Builder(this).setTitle(preset+" · تنظیمات پروژه").setView(form)
+                    .setNegativeButton("انصراف",null).setPositiveButton("ذخیره و فعال‌سازی",(d,b)->{
+                        String text=words.getText().toString(), code=codes[language.getSelectedItemPosition()];
+                        preferences().edit().putString("words-"+preset,text).putString("lang-"+preset,code)
+                                .putBoolean("keep-"+preset,keep.isChecked()).putString("glossary",text)
+                                .putBoolean("keep",keep.isChecked()).putString("presetLanguage",code)
+                                .putString("preset",preset).apply();
+                        toast("قالب فعال شد.");
+                    }).show();
+        }).show();
+    }
+
+    private void renderPacks(LinearLayout list,String query) {
+        list.removeAllViews();
+        try {
+            for (ModelPacks.Pack pack : packs.catalog()) {
+                if (!(pack.id+" "+pack.title()).toLowerCase(Locale.ROOT).contains(query.toLowerCase(Locale.ROOT).trim())) continue;
+                LinearLayout card=ui.card();
+                card.addView(ui.label(pack.title(),16,ui.ink,true));
+                boolean installed=packs.installed(pack);
+                card.addView(ui.label(installed ? "نصب شده" : String.format(Locale.ROOT,"%.1f MB",pack.bytes/1048576.0),
+                        13,ui.muted,false));
+                card.addView(ui.button(installed?"مدیریت بسته":"نصب بسته",false,()->managePack(pack)));
+                list.addView(card);
+                ui.gap(list,8);
+            }
+        } catch (IOException error) { toast("فهرست مدل‌ها در دسترس نیست."); }
+    }
+
+    private void managePack(ModelPacks.Pack pack) {
+        if (packs.installed(pack)) {
+            String[] labels=new String[pack.codes.length];
+            boolean[] states=new boolean[pack.codes.length];
+            for(int i=0;i<labels.length;i++){
+                labels[i]=ModelPacks.languageName(pack.codes[i]);
+                states[i]=packs.autoEnabled(pack.codes[i]);
+            }
+            new AlertDialog.Builder(this).setTitle("فعال در تشخیص خودکار")
+                    .setMultiChoiceItems(labels,states,(d,i,value)->states[i]=value)
+                    .setPositiveButton("ذخیره",(d,b)->{
+                        for(int i=0;i<states.length;i++) packs.setAuto(pack.codes[i],states[i]);
+                    }).setNegativeButton("انصراف",null).setNeutralButton("حذف بسته",(d,b)->
+                            new AlertDialog.Builder(this).setMessage("بستهٔ زبان حذف شود؟")
+                                    .setNegativeButton("انصراف",null)
+                                    .setPositiveButton("حذف",(x,y)->{ if(!packs.file(pack).delete())
+                                        toast("حذف انجام نشد."); showSettings(); }).show()).show();
+        } else {
+            new AlertDialog.Builder(this).setTitle(pack.title()).setItems(
+                    new String[]{"دانلود مدل رسمی","وارد کردن فایل مدل .tzf.gz"},(d,i)->{
+                if(i==0) installPack(pack,null);
+                else { importing=pack;pick(PACK,"*/*",false); }
+            }).show();
+        }
+    }
+
+    private void installPack(ModelPacks.Pack pack,Uri uri) {
+        ProgressDialog dialog=ProgressDialog.show(this,"نصب بسته", "در حال دریافت و بررسی مدل…",true,false);
+        tasks.execute(()->{
+            boolean success;
+            try {
+                if(uri==null)packs.download(pack);
+                else try(InputStream input=getContentResolver().openInputStream(uri)){packs.install(pack,input);}
+                success=true;
+            } catch(IOException | RuntimeException error){success=false;}
+            final boolean result=success;
+            runOnUiThread(()->{
+                if(isDestroyed())return;
+                dialog.dismiss();
+                toast(result?"بسته نصب شد.":"مدل دریافت نشد یا با بستهٔ رسمی مطابقت نداشت.");
+                if(result)showSettings();
+            });
+        });
+    }
+
+    private void chooseLanguage(Consumer<String> action) {
+        try {
+            String[] codes=packs.languages();
+            String[] names=new String[codes.length];
+            for(int i=0;i<codes.length;i++) names[i]=ModelPacks.languageName(codes[i]);
+            new AlertDialog.Builder(this).setTitle("زبان گفتار").setItems(names,(d,i)->action.accept(codes[i])).show();
+        } catch(IOException error){toast("فهرست زبان‌ها در دسترس نیست.");}
+    }
+
+    @Override protected void onActivityResult(int request,int result,Intent data) {
+        super.onActivityResult(request,result,data);
+        if(result!=RESULT_OK || data==null)return;
+        Uri uri=data.getData();
+        if(request==FILES){ List<Uri> files=collect(data);if(!files.isEmpty())intake(files); }
+        if(request==PACK && uri!=null && importing!=null){installPack(importing,uri);importing=null;}
+        if(request==LOAD && uri!=null){
+            tasks.execute(()->{
+                try(InputStream stream=getContentResolver().openInputStream(uri)){
+                    Projects.Entry project=projects.unpack(stream);
+                    runOnUiThread(()->{if(!isDestroyed())showProject(project.id);});
+                }catch(IOException | RuntimeException error){runOnUiThread(()->toast("وارد کردن پروژه انجام نشد."));}
+            });
+        }
+        if(request==SAVE && uri!=null && exportEntry!=null){
+            Projects.Entry project=exportEntry;
+            int format=exportFormat;
+            exportEntry=null;
+            Typeface face=Ui.font(this,"Regular");
+            tasks.execute(()->{
+                try(OutputStream output=getContentResolver().openOutputStream(uri,"wt")){
+                    if(output==null)throw new IOException("Destination unavailable");
+                    Export.write(projects,project,output,format,face);
+                    runOnUiThread(()->toast("خروجی ذخیره شد."));
+                }catch(IOException | RuntimeException error){runOnUiThread(()->toast("ذخیرهٔ خروجی انجام نشد."));}
+            });
+        }
+    }
+
+    private void changed() {
+        dirty=true;
+        uiThread.removeCallbacks(saveTask);
+        uiThread.postDelayed(saveTask,400);
+    }
+
+    private void persist() {
+        uiThread.removeCallbacks(saveTask);
+        if (!dirty || entry==null) return;
+        try { projects.save(entry); dirty=false; }
+        catch(IOException error){toast("ذخیرهٔ تغییرات انجام نشد.");}
+    }
+
+    @Override public void onBackPressed() {
+        if(tab!=0) showLibrary();
+        else super.onBackPressed();
+    }
+
+    @Override protected void onStop() {
+        persist();
+        if(playerReady && player.isPlaying()){player.pause();play.setText("پخش");}
+        super.onStop();
+    }
+
+    @Override protected void onDestroy() {
+        if(changesListening)unregisterReceiver(projectUpdates);
+        persist();
+        releasePlayer();
+        tasks.shutdown();
+        super.onDestroy();
+    }
+
+    private void toast(String text){if(!isDestroyed())Toast.makeText(this,text,Toast.LENGTH_SHORT).show();}
+
+    private void clipboard(String text) {
+        getSystemService(android.content.ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("نگارش",text));
+        if(Build.VERSION.SDK_INT<33)toast("متن کپی شد.");
+    }
+
+    private ScrollView scrollForm(LinearLayout content) {
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(content);
+        return scroll;
+    }
+
+    private LinearLayout wrap(View view){LinearLayout box=dialogForm();box.addView(view);return box;}
+
+    private LinearLayout dialogForm() {
+        LinearLayout form=ui.column();
+        form.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+        form.setPadding(ui.dp(16),ui.dp(8),ui.dp(16),ui.dp(8));
+        return form;
+    }
+
+    private CheckBox checkbox(String label,boolean checked) {
+        CheckBox option=new CheckBox(this);
+        option.setText(label);option.setTextColor(ui.ink);option.setTypeface(Ui.font(this,"Regular"));
+        option.setChecked(checked);return option;
+    }
+
+    private EditText numeric(String value,String hint) {
+        EditText input=ui.field(value,hint,false);
+        input.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        return input;
+    }
+
+    private static double seconds(EditText input) {
+        String raw=input.getText().toString().trim().replace('٫','.');
+        if(raw.isEmpty())return 0;
+        StringBuilder latin=new StringBuilder();
+        for(int i=0;i<raw.length();i++) {
+            int digit=Character.digit(raw.charAt(i),10);
+            if(digit>=0)latin.append(digit);
+            else latin.append(raw.charAt(i));
+        }
+        double value=Double.parseDouble(latin.toString());
+        if(!Double.isFinite(value) || value<0 || value>604800)throw new IllegalArgumentException("Invalid time");
+        return value;
+    }
+
+    private static String stamp(double seconds) {
+        long time=(long)Math.max(0,seconds);
+        return String.format(Locale.ROOT,"%02d:%02d",time/60,time%60);
+    }
+
+    private static void listen(EditText input,Consumer<String> action) {
+        input.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence text,int start,int count,int after){}
+            @Override public void onTextChanged(CharSequence text,int start,int before,int count){action.accept(text.toString());}
+            @Override public void afterTextChanged(Editable value){}
+        });
+    }
+
+    static class TextEvents implements Transcriber.Events {
+        @Override public void phase(String text){}
+        @Override public void progress(double seconds,double duration){}
+        @Override public void append(String text){}
+        @Override public void partial(String text){}
+        @Override public void recordingFinished(){}
+    }
+}

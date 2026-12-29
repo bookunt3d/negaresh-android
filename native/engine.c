@@ -20,13 +20,33 @@ enum {
     MAX_SECTION = SAMPLE_RATE * 16
 };
 
+#if defined(__ANDROID__) && defined(__x86_64__)
+/* Android's software x86 emulator can stall inside the engine's worker pool. */
+enum { INFERENCE_THREADS = 1 };
+#else
+enum { INFERENCE_THREADS = 2 };
+#endif
+
 typedef struct {
     RecognitionCallbacks cb;
     tinyasr_models *model;
     tinyasr_file *recognition;
     TinylidModel *lid;
     const char *language;
-    char previous_language[8];
+    char previous_language[32];
+    const char *base_model;
+    const char *vad;
+    char loaded_path[1024];
+    RecognitionOptions options;
+    double offset;
+    int64_t section_cursor;
+    int64_t decoded_samples;
+    int64_t trim_start;
+    int64_t trim_end;
+    bool reached_end;
+    float *analysis;
+    double energy;
+    int64_t clipped;
     float *section;
     size_t section_size;
     float speech_energy;
@@ -82,7 +102,7 @@ static TinylidModel *load_language_model(const char *lid_path, const char *vad_p
         tinylid_free(lid);
         return NULL;
     }
-    tinylid_set_threads(lid, 2);
+    tinylid_set_threads(lid, INFERENCE_THREADS);
     return lid;
 }
 
@@ -90,7 +110,7 @@ static int drain_words(Job *job) {
     while (!cancelled(job)) {
         const char *words = tinyasr_file_next(job->recognition);
         if (!words) return RECOGNITION_OK;
-        if (!job->cb.words(job->cb.context, words)) break;
+        if (!job->cb.words(job->cb.context, words, job->offset)) break;
     }
     return RECOGNITION_CANCELLED;
 }
@@ -107,14 +127,45 @@ static int feed_recognition(Job *job, const float *audio, size_t count) {
     return RECOGNITION_OK;
 }
 
+static bool select_model(Job *job, const char *language) {
+    const char *path = job->base_model;
+    char alternate[1024];
+    const char *entry = job->options.pack_paths;
+    size_t length = strlen(language);
+    while (entry && *entry) {
+        const char *end = strchr(entry, '\n');
+        size_t size = end ? (size_t)(end - entry) : strlen(entry);
+        if (size > length + 1 && size - length - 1 < sizeof(alternate) &&
+            !strncmp(entry, language, length) && entry[length] == '=') {
+            memcpy(alternate, entry + length + 1, size - length - 1);
+            alternate[size - length - 1] = '\0';
+            path = alternate;
+            break;
+        }
+        entry = end ? end + 1 : NULL;
+    }
+    if (job->model && !strcmp(path, job->loaded_path)) return true;
+    tinyasr_free(job->model);
+    job->model = tinyasr_load_file(path, job->vad, job->error, job->error_size);
+    if (!job->model) return false;
+    snprintf(job->loaded_path, sizeof(job->loaded_path), "%s", path);
+    tinyasr_set_threads(job->model, INFERENCE_THREADS);
+    return true;
+}
+
 static int end_section(Job *job, size_t count) {
     if (!count) return RECOGNITION_OK;
     if (cancelled(job)) return RECOGNITION_CANCELLED;
+    int64_t position = job->section_cursor;
+    job->section_cursor += (int64_t)count;
     char language[32];
     float confidence = 0;
-    int detected = tinylid_detect(job->lid, job->section, count, "fa,en",
+    int detected = tinylid_detect(job->lid, job->section, count, job->options.candidates,
                                   language, sizeof(language), &confidence);
-    if (detected == 0) return RECOGNITION_OK; /* Silero detected no speech. */
+    if (detected == 0) {
+        /* Keep silent audio after the first phrase so later word times stay aligned. */
+        return job->recognition ? feed_recognition(job, job->section, count) : RECOGNITION_OK;
+    }
     if (detected < 0) return fail(job, "Language detection", AVERROR_INVALIDDATA);
     if (confidence < 0.63f && job->previous_language[0]) {
         snprintf(language, sizeof(language), "%s", job->previous_language);
@@ -125,10 +176,14 @@ static int end_section(Job *job, size_t count) {
             int status = drain_words(job);
             if (status != RECOGNITION_OK) return status;
             tinyasr_file_free(job->recognition);
+            job->recognition = NULL;
         }
+        if (!select_model(job, language)) return RECOGNITION_ERROR;
+        job->offset = (double)(job->trim_start + position) / SAMPLE_RATE;
         job->recognition = tinyasr_file_new(job->model, language, 0, job->error, job->error_size);
         if (!job->recognition) return RECOGNITION_ERROR;
-        memcpy(job->previous_language, language, 3); /* Only fa and en are candidates. */
+        tinyasr_file_set_context(job->recognition, job->options.glossary, NULL, NULL, 0);
+        snprintf(job->previous_language, sizeof(job->previous_language), "%s", language);
     }
     return feed_recognition(job, job->section, count);
 }
@@ -168,8 +223,46 @@ static int feed_sections(Job *job, const float *samples, size_t count) {
     return RECOGNITION_OK;
 }
 
+static int inspect_samples(Job *job, const float *samples, int count) {
+    double duration = job->duration > 0 ? job->duration : 60;
+    for (int i = 0; i < count; ++i) {
+        int64_t sample = job->total_samples + i;
+        if (!job->duration && sample >= 60 * SAMPLE_RATE) {
+            job->reached_end = true;
+            break;
+        }
+        int bin = (int)(sample * (double)WAVE_PEAKS / (duration * SAMPLE_RATE));
+        if (bin >= WAVE_PEAKS) bin = WAVE_PEAKS - 1;
+        float amplitude = fabsf(samples[i]);
+        job->analysis[1] = fmaxf(job->analysis[1], amplitude);
+        job->analysis[4 + bin] = fmaxf(job->analysis[4 + bin], amplitude);
+        if (amplitude >= 0.995f) job->clipped++;
+        job->energy += amplitude * (double)amplitude;
+    }
+    job->total_samples += count;
+    return RECOGNITION_OK;
+}
+
 static int accept_audio(Job *job, const float *samples, int count) {
     if (cancelled(job)) return RECOGNITION_CANCELLED;
+    if (job->analysis) return inspect_samples(job, samples, count);
+    int64_t first = job->decoded_samples;
+    job->decoded_samples += count;
+    if (job->decoded_samples <= job->trim_start) return RECOGNITION_OK;
+    if (job->trim_end && first >= job->trim_end) {
+        job->reached_end = true;
+        return RECOGNITION_OK;
+    }
+    if (first < job->trim_start) {
+        int skip = (int)(job->trim_start - first);
+        samples += skip;
+        count -= skip;
+        first += skip;
+    }
+    if (job->trim_end && first + count >= job->trim_end) {
+        count = (int)(job->trim_end - first);
+        job->reached_end = true;
+    }
     job->total_samples += count;
     double seconds = (double)job->total_samples / SAMPLE_RATE;
     if (seconds - job->last_progress >= 0.25) {
@@ -204,6 +297,11 @@ static int convert_frame(Job *job, AudioConversion *conversion, const AVFrame *f
     if (frame->sample_rate <= 0 || layout->nb_channels <= 0) {
         return fail(job, "Invalid audio format", AVERROR_INVALIDDATA);
     }
+    AVChannelLayout inferred = {0};
+    if (layout->order == AV_CHANNEL_ORDER_UNSPEC) {
+        av_channel_layout_default(&inferred, layout->nb_channels);
+        layout = &inferred;
+    }
     if (!conversion->resampler || conversion->sample_rate != frame->sample_rate ||
         conversion->format != frame->format || av_channel_layout_compare(&conversion->layout, layout)) {
         if (conversion->resampler) {
@@ -219,6 +317,16 @@ static int convert_frame(Job *job, AudioConversion *conversion, const AVFrame *f
         AVChannelLayout mono = AV_CHANNEL_LAYOUT_MONO;
         rc = swr_alloc_set_opts2(&conversion->resampler, &mono, AV_SAMPLE_FMT_FLT, SAMPLE_RATE,
                                  &conversion->layout, conversion->format, conversion->sample_rate, 0, NULL);
+        if (rc >= 0 && job->options.channel > 0 && layout->nb_channels > 1) {
+            if (layout->nb_channels > 64 || job->options.channel > layout->nb_channels) {
+                return fail(job, "Audio channel unavailable", AVERROR_INVALIDDATA);
+            }
+            double mix[64] = {0};
+            mix[job->options.channel - 1] = 1;
+            rc = swr_set_matrix(conversion->resampler, mix, layout->nb_channels);
+        } else if (rc >= 0 && job->options.channel > 0) {
+            return fail(job, "Stereo audio required", AVERROR_INVALIDDATA);
+        }
         if (rc >= 0) rc = swr_init(conversion->resampler);
         if (rc < 0) return fail(job, "Audio conversion setup", rc);
     }
@@ -288,6 +396,11 @@ static int decode_file(Job *job, const char *audio) {
     } else if (input->duration > 0) {
         job->duration = (double)input->duration / AV_TIME_BASE;
     }
+    if (job->trim_end) {
+        double until = (double)job->trim_end / SAMPLE_RATE;
+        if (!job->duration || job->duration > until) job->duration = until;
+    }
+    if (job->duration > 0) job->duration = fmax(0, job->duration - job->offset);
     codec = avcodec_alloc_context3(decoder);
     packet = av_packet_alloc();
     frame = av_frame_alloc();
@@ -299,7 +412,7 @@ static int decode_file(Job *job, const char *audio) {
     rc = avcodec_open2(codec, decoder, NULL);
     if (rc < 0) goto cleanup;
     operation = "Reading audio";
-    while (!cancelled(job) && (rc = av_read_frame(input, packet)) >= 0) {
+    while (!cancelled(job) && !job->reached_end && (rc = av_read_frame(input, packet)) >= 0) {
         if (packet->stream_index == track) {
             status = decode_packets(job, codec, &conversion, packet, frame);
         }
@@ -308,9 +421,9 @@ static int decode_file(Job *job, const char *audio) {
             goto cleanup;
         }
     }
-    if (cancelled(job) || rc != AVERROR_EOF) goto cleanup;
-    status = decode_packets(job, codec, &conversion, NULL, frame);
-    if (status == RECOGNITION_OK && conversion.resampler) {
+    if (cancelled(job) || (!job->reached_end && rc != AVERROR_EOF)) goto cleanup;
+    status = job->reached_end ? RECOGNITION_OK : decode_packets(job, codec, &conversion, NULL, frame);
+    if (status == RECOGNITION_OK && !job->reached_end && conversion.resampler) {
         status = convert(job, conversion.resampler, NULL, 0);
     }
     if (status == RECOGNITION_OK && job->total_samples == 0) {
@@ -335,14 +448,29 @@ cleanup:
     return rc < 0 && rc != AVERROR_EOF && !job->error[0] ? fail(job, operation, rc) : status;
 }
 
+int inspect_audio(const char *audio, float result[WAVE_PEAKS + 4],
+                  RecognitionCallbacks callbacks, char *error, unsigned error_size) {
+    Job job = {.cb = callbacks, .analysis = result, .error = error, .error_size = error_size};
+    memset(result, 0, (WAVE_PEAKS + 4) * sizeof(float));
+    error[0] = '\0';
+    int status = decode_file(&job, audio);
+    if (status == RECOGNITION_OK && job.total_samples > 0) {
+        result[0] = (float)(job.duration > 0 ? job.duration : (double)job.total_samples / SAMPLE_RATE);
+        result[2] = (float)((double)job.clipped / job.total_samples);
+        result[3] = (float)sqrt(job.energy / job.total_samples);
+    }
+    return status;
+}
+
 int recognize_file(const char *audio, const char *model, const char *vad, const char *lid,
-                   const char *language, RecognitionCallbacks callbacks, char *error, unsigned error_size) {
-    Job job = {.cb = callbacks, .language = language, .error = error, .error_size = error_size};
+                   const char *language, RecognitionOptions options, RecognitionCallbacks callbacks, char *error, unsigned error_size) {
+    Job job = {.cb = callbacks, .language = language, .base_model = model, .vad = vad,
+               .options = options, .error = error, .error_size = error_size};
+    job.trim_start = (int64_t)(options.start * SAMPLE_RATE);
+    job.trim_end = (int64_t)(options.end * SAMPLE_RATE);
+    job.offset = (double)job.trim_start / SAMPLE_RATE;
     error[0] = '\0';
     if (cancelled(&job)) return RECOGNITION_CANCELLED;
-    job.model = tinyasr_load_file(model, vad, error, error_size);
-    if (!job.model) return RECOGNITION_ERROR;
-    tinyasr_set_threads(job.model, 2);
     int status = RECOGNITION_ERROR;
     if (strcmp(job.language, "auto") == 0) {
         job.lid = load_language_model(lid, vad);
@@ -352,8 +480,10 @@ int recognize_file(const char *audio, const char *model, const char *vad, const 
             goto cleanup;
         }
     } else {
+        if (!select_model(&job, language)) goto cleanup;
         job.recognition = tinyasr_file_new(job.model, job.language, 0, error, error_size);
         if (!job.recognition) goto cleanup;
+        tinyasr_file_set_context(job.recognition, options.glossary, NULL, NULL, 0);
     }
     status = decode_file(&job, audio);
 
@@ -369,20 +499,20 @@ enum { LANGUAGE_WINDOW = SAMPLE_RATE * 4 };
 
 static bool live_words(Job *job, const char *events) {
     return !cancelled(job) && (!events || strcmp(events, "[]") == 0 ||
-                              job->cb.words(job->cb.context, events));
+                              job->cb.words(job->cb.context, events, job->offset));
 }
 
 int recognize_live(const char *model, const char *vad, const char *lid, const char *language,
-                   LiveReader read, RecognitionCallbacks callbacks, char *error, unsigned error_size) {
-    Job job = {.cb = callbacks, .error = error, .error_size = error_size};
+                   RecognitionOptions options, LiveReader read, RecognitionCallbacks callbacks, char *error, unsigned error_size) {
+    Job job = {.cb = callbacks, .base_model = model, .vad = vad, .options = options,
+               .error = error, .error_size = error_size};
     error[0] = '\0';
     if (cancelled(&job)) return RECOGNITION_CANCELLED;
-    job.model = tinyasr_load_file(model, vad, error, error_size);
-    if (!job.model) return RECOGNITION_ERROR;
-    tinyasr_set_threads(job.model, 2);
 
     tinyasr_session *session = NULL;
     size_t used = 0;
+    size_t quiet_samples = 0;
+    int64_t position = 0;
     int status = RECOGNITION_ERROR;
 
     if (!strcmp(language, "auto")) {
@@ -393,8 +523,10 @@ int recognize_live(const char *model, const char *vad, const char *lid, const ch
             goto cleanup;
         }
     } else {
+        if (!select_model(&job, language)) goto cleanup;
         session = tinyasr_session_new(job.model, language, NULL, 0, 0, error, error_size);
         if (!session) goto cleanup;
+        tinyasr_session_set_context(session, options.glossary, NULL, NULL, 0);
     }
 
     while (!cancelled(&job)) {
@@ -404,8 +536,24 @@ int recognize_live(const char *model, const char *vad, const char *lid, const ch
             snprintf(error, error_size, "Microphone read failed");
             goto cleanup;
         }
+        position += count;
         if (session && count > 0) {
             if (!live_words(&job, tinyasr_session_push(session, samples, (size_t)count))) break;
+            if (job.lid) {
+                double energy = 0;
+                for (int i = 0; i < count; ++i) energy += samples[i] * samples[i];
+                float mean = (float)(energy / count);
+                job.speech_energy = fmaxf(mean, job.speech_energy * 0.995f);
+                quiet_samples = mean < fmaxf(1e-8f, job.speech_energy * 0.015f)
+                        ? quiet_samples + (size_t)count : 0;
+                if (quiet_samples >= SAMPLE_RATE * 2) {
+                    if (!live_words(&job, tinyasr_session_finish(session))) break;
+                    tinyasr_session_free(session);
+                    session = NULL;
+                    used = 0;
+                    quiet_samples = 0;
+                }
+            }
         } else if (!session) {
             size_t remaining = LANGUAGE_WINDOW - used;
             size_t copied = (size_t)count < remaining ? (size_t)count : remaining;
@@ -413,15 +561,18 @@ int recognize_live(const char *model, const char *vad, const char *lid, const ch
             used += copied;
             if (used > 0 && (used == LANGUAGE_WINDOW || count == 0)) {
                 char detected[32];
-                int found = tinylid_detect(job.lid, job.section, used, "fa,en", detected,
+                int found = tinylid_detect(job.lid, job.section, used, options.candidates, detected,
                                            sizeof(detected), NULL);
                 if (found < 0) {
                     snprintf(error, error_size, "Language detection failed");
                     goto cleanup;
                 }
                 if (found == 1) {
+                    if (!select_model(&job, detected)) goto cleanup;
+                    job.offset = (double)(position - (int64_t)used - (count - (int64_t)copied)) / SAMPLE_RATE;
                     session = tinyasr_session_new(job.model, detected, NULL, 0, 0, error, error_size);
                     if (!session) goto cleanup;
+                    tinyasr_session_set_context(session, options.glossary, NULL, NULL, 0);
                     if (!live_words(&job, tinyasr_session_push(session, job.section, used))) break;
                     size_t extra = (size_t)count - copied;
                     if (extra && !live_words(&job, tinyasr_session_push(session, samples + copied, extra))) break;

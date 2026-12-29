@@ -36,6 +36,8 @@ final class Transcriber {
         void append(String words);
         void partial(String words);
         void recordingFinished();
+        default void segment(String words, double start, double end) {}
+        default void captured(short[] samples, int count) {}
     }
 
     private final Context context;
@@ -56,7 +58,7 @@ final class Transcriber {
             }
             if (stopped.get()) return false;
 
-            return run(input, language, stopped, events, null);
+            return transcribeFile(input, language, "", 0, 0, 0, stopped, events);
         } finally {
             input.delete();
         }
@@ -64,60 +66,91 @@ final class Transcriber {
 
     boolean transcribeMicrophone(boolean live, String language, AtomicBoolean endRecording,
                                  AtomicBoolean cancelled, Events events) throws IOException {
-        try (Microphone microphone = new Microphone(endRecording, cancelled, events, live)) {
-            if (live) return run(null, language, cancelled, events, microphone);
+        return transcribeMicrophone(live, language, "", endRecording, cancelled, events, null);
+    }
 
-            File audio = File.createTempFile("recording-", ".wav", context.getCacheDir());
+    boolean transcribeMicrophone(boolean live, String language, String glossary, AtomicBoolean endRecording,
+                                 AtomicBoolean cancelled, Events events, File retained) throws IOException {
+        try (Microphone microphone = new Microphone(endRecording, cancelled, events, live)) {
+            if (live && retained == null) return run(null, language, glossary, 0, 0, 0, cancelled, events, microphone);
+            if (live) {
+                try (RandomAccessFile recording = newWav(retained)) {
+                    microphone.output = recording;
+                    try {
+                        return run(null, language, glossary, 0, 0, 0, cancelled, events, microphone);
+                    } finally {
+                        writeWavHeader(recording, microphone.samples * Short.BYTES);
+                    }
+                }
+            }
+
+            File audio = retained == null ? File.createTempFile("recording-", ".wav", context.getCacheDir()) : retained;
             try {
                 long samples = recordWav(audio, microphone);
                 events.recordingFinished();
                 if (cancelled.get() || samples == 0) return !cancelled.get();
-                return run(audio, language, cancelled, events, null);
+                return transcribeFile(audio, language, glossary, 0, 0, 0, cancelled, events);
             } finally {
-                audio.delete();
+                if (retained == null) audio.delete();
             }
         }
     }
 
-    private boolean run(File input, String language, AtomicBoolean cancelled, Events events,
-                        Microphone microphone) throws IOException {
+    boolean transcribeFile(File input, String language, String glossary, double start, double end,
+                           int channel, AtomicBoolean cancelled, Events events) throws IOException {
+        return run(input, language, glossary, start, end, channel, cancelled, events, null);
+    }
+
+    private boolean run(File input, String language, String glossary, double start, double end,
+                        int channel, AtomicBoolean cancelled, Events events, Microphone microphone) throws IOException {
         events.phase("در حال آماده‌سازی مدل آفلاین…");
         File model = extract("en-fa.tzf", cancelled);
         File vad = extract("silero_vad.onnx", cancelled);
         File lid = language.equals("auto") ? extract("tinylid.bin", cancelled) : vad;
         if (cancelled.get()) return false;
         if (microphone == null) events.phase("در حال تبدیل گفتار به متن…");
+        ModelPacks.Selection selection = new ModelPacks(context).selection();
         return runNative(input == null ? "" : input.getAbsolutePath(), model.getAbsolutePath(),
-                vad.getAbsolutePath(), lid.getAbsolutePath(), language, microphone != null,
+                vad.getAbsolutePath(), lid.getAbsolutePath(), language, glossary, selection.candidates,
+                selection.paths, start, end, channel, microphone != null,
                 new Callback(cancelled, events, microphone)) == 0;
     }
 
     private static long recordWav(File path, Microphone microphone) throws IOException {
         short[] samples = new short[1600];
-        ByteBuffer pcm = ByteBuffer.allocate(samples.length * Short.BYTES).order(ByteOrder.LITTLE_ENDIAN);
-        long totalBytes = 0;
-        try (RandomAccessFile file = new RandomAccessFile(path, "rw")) {
-            file.seek(44);
-            int count;
-            while ((count = microphone.read(samples)) > 0) {
-                pcm.clear();
-                for (int i = 0; i < count; ++i) pcm.putShort(samples[i]);
-                totalBytes += pcm.position();
-                if (totalBytes > 0xffffffffL - 36) throw new IOException("Recording exceeds WAV size");
-                file.write(pcm.array(), 0, pcm.position());
+        try (RandomAccessFile file = newWav(path)) {
+            microphone.output = file;
+            try {
+                while (microphone.read(samples) > 0) { }
+            } finally {
+                writeWavHeader(file, microphone.samples * Short.BYTES);
             }
-
-            ByteBuffer header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN);
-            header.put(new byte[]{'R', 'I', 'F', 'F'}).putInt((int) (36 + totalBytes));
-            header.put(new byte[]{'W', 'A', 'V', 'E', 'f', 'm', 't', ' '}).putInt(16);
-            header.putShort((short) 1).putShort((short) 1);
-            header.putInt(SAMPLE_RATE).putInt(SAMPLE_RATE * Short.BYTES);
-            header.putShort((short) Short.BYTES).putShort((short) 16);
-            header.put(new byte[]{'d', 'a', 't', 'a'}).putInt((int) totalBytes);
-            file.seek(0);
-            file.write(header.array());
         }
-        return totalBytes / Short.BYTES;
+        return microphone.samples;
+    }
+
+    private static RandomAccessFile newWav(File path) throws IOException {
+        RandomAccessFile file = new RandomAccessFile(path, "rw");
+        try {
+            file.setLength(44);
+            file.seek(44);
+            return file;
+        } catch (IOException error) {
+            file.close();
+            throw error;
+        }
+    }
+
+    private static void writeWavHeader(RandomAccessFile file, long size) throws IOException {
+        ByteBuffer header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN);
+        header.put(new byte[]{'R', 'I', 'F', 'F'}).putInt((int) (36 + size));
+        header.put(new byte[]{'W', 'A', 'V', 'E', 'f', 'm', 't', ' '}).putInt(16);
+        header.putShort((short) 1).putShort((short) 1);
+        header.putInt(SAMPLE_RATE).putInt(SAMPLE_RATE * Short.BYTES);
+        header.putShort((short) Short.BYTES).putShort((short) 16);
+        header.put(new byte[]{'d', 'a', 't', 'a'}).putInt((int) size);
+        file.seek(0);
+        file.write(header.array());
     }
 
     private static final class Microphone implements AutoCloseable {
@@ -127,6 +160,8 @@ final class Transcriber {
         private final boolean live;
         private AudioRecord recorder;
         private long samples;
+        private RandomAccessFile output;
+        private final ByteBuffer pcm = ByteBuffer.allocate(3200).order(ByteOrder.LITTLE_ENDIAN);
 
         Microphone(AtomicBoolean stop, AtomicBoolean cancelled, Events events, boolean live) {
             this.stop = stop;
@@ -168,6 +203,15 @@ final class Transcriber {
                 close();
                 return 0;
             }
+            if (output != null) {
+                if ((samples + count) * Short.BYTES > 0xffffffffL - 36) {
+                    throw new IOException("Recording exceeds WAV size");
+                }
+                pcm.clear();
+                for (int i = 0; i < count; i++) pcm.putShort(buffer[i]);
+                output.write(pcm.array(), 0, pcm.position());
+            }
+            events.captured(buffer, count);
             long before = samples / SAMPLE_RATE;
             samples += count;
             if (samples / SAMPLE_RATE > before) events.progress(samples / SAMPLE_RATE, 0);
@@ -242,11 +286,11 @@ final class Transcriber {
             return microphone.read(samples);
         }
 
-        public void onWords(byte[] json) {
+        public void onWords(byte[] json, double offset) {
             try {
                 JSONArray response = new JSONArray(new String(json, StandardCharsets.UTF_8));
                 if (microphone == null) {
-                    commit(response);
+                    commit(response, offset);
                     return;
                 }
                 for (int i = 0; i < response.length(); ++i) {
@@ -254,7 +298,7 @@ final class Transcriber {
                     switch (event.getString("type")) {
                         case "commit":
                             events.partial("");
-                            commit(event.getJSONArray("words"));
+                            commit(event.getJSONArray("words"), offset);
                             break;
                         case "partial":
                             StringBuilder preview = new StringBuilder();
@@ -271,12 +315,33 @@ final class Transcriber {
             }
         }
 
-        private void commit(JSONArray words) throws JSONException {
+        private void commit(JSONArray words, double offset) throws JSONException {
             StringBuilder text = new StringBuilder();
             appendWords(text, words, hasWords);
             if (text.length() > 0) {
                 hasWords = true;
                 events.append(text.toString());
+                StringBuilder part = new StringBuilder();
+                double start = 0, end = 0;
+                for (int i = 0; i < words.length(); i++) {
+                    JSONObject word = words.getJSONObject(i);
+                    String value = word.getString("text");
+                    if (value.trim().isEmpty()) continue;
+                    double time = word.getDouble("start") + offset;
+                    if (part.length() > 0 && (time - end > 0.8 || time - start > 8 || part.length() > 175)) {
+                        events.segment(part.toString(), start, end);
+                        part.setLength(0);
+                    }
+                    if (part.length() == 0) start = time;
+                    if (part.length() > 0 && !word.optBoolean("join")) part.append(' ');
+                    part.append(value);
+                    end = Math.max(start, word.getDouble("end") + offset);
+                    if (value.endsWith(".") || value.endsWith("؟") || value.endsWith("?") || value.endsWith("!")) {
+                        events.segment(part.toString(), start, end);
+                        part.setLength(0);
+                    }
+                }
+                if (part.length() > 0) events.segment(part.toString(), start, end);
             }
         }
 
@@ -292,6 +357,12 @@ final class Transcriber {
         }
     }
 
+    static float[] inspect(File audio) throws IOException { return inspectNative(audio.getAbsolutePath()); }
+
+    private static native float[] inspectNative(String audio) throws IOException;
+
     private static native int runNative(String audio, String model, String vad, String lid,
-                                        String language, boolean live, Callback callback) throws IOException;
+                                        String language, String glossary, String candidates, String packs,
+                                        double start, double end, int channel, boolean live,
+                                        Callback callback) throws IOException;
 }

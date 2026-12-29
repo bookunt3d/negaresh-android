@@ -23,6 +23,7 @@ cp "$FFMPEG_DIR/COPYING.LGPLv2.1" build/package/assets/FFmpeg-COPYING.LGPLv2.1.t
 cp "$FFMPEG_DIR/COPYING.LGPLv3" build/package/assets/FFmpeg-COPYING.LGPLv3.txt
 cp licenses/Silero-VAD-MIT.txt build/package/assets/Silero-VAD-MIT.txt
 cp NOTICE.md build/package/assets/NOTICE.md
+cp -R assets/. build/package/assets/
 
 "$tools/aapt2" compile --dir res -o build/resources.zip
 "$tools/aapt2" link -I "$android" --manifest AndroidManifest.xml \
