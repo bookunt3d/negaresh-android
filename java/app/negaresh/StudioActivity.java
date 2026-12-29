@@ -23,7 +23,7 @@ import java.util.function.Consumer;
 
 public final class StudioActivity extends Activity {
     static final String PICK_FILES = "app.negaresh.PICK_FILES";
-    private static final int FILES=31, LOAD=32, SAVE=33, PACK=34;
+    private static final int FILES=31, LOAD=32, SAVE=33, PACK=34, LIVE=35;
     private final Handler uiThread = new Handler(Looper.getMainLooper());
     private final ExecutorService tasks = Executors.newSingleThreadExecutor();
     private Projects projects;
@@ -226,7 +226,7 @@ public final class StudioActivity extends Activity {
 
     private void openMicrophone() {
         persist();
-        startActivity(new Intent(this, MainActivity.class).putExtra(MainActivity.START_LIVE, true));
+        startActivityForResult(new Intent(this, MainActivity.class).putExtra(MainActivity.START_LIVE, true), LIVE);
     }
 
     private void showHome() {

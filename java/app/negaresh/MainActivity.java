@@ -92,7 +92,8 @@ public final class MainActivity extends Activity {
         languageIndex = Math.max(0, Math.min(languageIndex, LANGUAGE_CODES.length - 1));
         buildScreen();
         if (recentProject != null) restoreTranscript();
-        if (state == null && getIntent().getBooleanExtra(START_LIVE, false)) {
+        if (state == null && getPackageName().equals(getCallingPackage())
+                && getIntent().getBooleanExtra(START_LIVE, false)) {
             startButton.post(() -> { if (!isFinishing() && active == null) toggleCapture(); });
         }
     }
