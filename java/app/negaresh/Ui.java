@@ -19,13 +19,13 @@ final class Ui {
         this.context = context;
         dark = context.getSharedPreferences("studio", Context.MODE_PRIVATE)
                 .getBoolean("dark", false);
-        paper = dark ? 0xff142223 : 0xfff5f3ec;
-        panel = dark ? 0xff1b2c2d : 0xfffefdf8;
-        ink = dark ? 0xfff0f6f3 : 0xff173e37;
+        paper = dark ? 0xff142223 : 0xfffaf9f6;
+        panel = dark ? 0xff1b2c2d : 0xfffffefa;
+        ink = dark ? 0xfff0f6f3 : 0xff192929;
         muted = dark ? 0xffb5c6bf : 0xff536861;
-        line = dark ? 0xff40534d : 0xffdbe3dc;
-        accent = dark ? 0xff8bd6b9 : 0xff126757;
-        tint = dark ? 0xff304a42 : 0xffe4efe4;
+        line = dark ? 0xff40534d : 0xffdde3de;
+        accent = dark ? 0xff8bd6b9 : 0xff11655d;
+        tint = dark ? 0xff304a42 : 0xffe1f0e9;
     }
 
     static Typeface font(Context context, String weight) {
@@ -94,7 +94,7 @@ final class Ui {
         button.setStateListAnimator(null);
         button.setBackground(new android.graphics.drawable.RippleDrawable(
                 android.content.res.ColorStateList.valueOf(0x230f765b),
-                background(primary ? accent : tint, 0, 10), null));
+                background(primary ? accent : paper, primary ? 0 : line, 13), null));
         button.setOnClickListener(view -> action.run());
         return button;
     }
@@ -159,7 +159,9 @@ final class Ui {
             root.setOnApplyWindowInsetsListener((view, insets) -> {
                 android.graphics.Insets edge = insets.getInsets(android.view.WindowInsets.Type.systemBars()
                         | android.view.WindowInsets.Type.displayCutout());
-                view.setPadding(start + edge.left, top + edge.top, end + edge.right, bottom + edge.bottom);
+                int keyboard = insets.getInsets(android.view.WindowInsets.Type.ime()).bottom;
+                view.setPadding(start + edge.left, top + edge.top, end + edge.right,
+                        bottom + Math.max(edge.bottom, keyboard));
                 return insets;
             });
             root.post(() -> {

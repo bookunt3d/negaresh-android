@@ -5,7 +5,7 @@ import android.graphics.*;
 import android.view.View;
 
 final class Symbol extends View {
-    enum Shape { HOME, FOLDER, MIC, SETTINGS, WAVE, BACK, LIVE_WAVE }
+    enum Shape { HOME, FOLDER, MIC, SETTINGS, WAVE, BACK, LIVE_WAVE, STOP, DOCUMENT, MORE }
     private final Shape shape;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final int color;
@@ -42,6 +42,20 @@ final class Symbol extends View {
         canvas.translate((getWidth() - 24 * scale) / 2f, (getHeight() - 24 * scale) / 2f);
         canvas.scale(scale, scale);
         switch (shape) {
+            case STOP:
+                paint.setStyle(Paint.Style.FILL);
+                canvas.drawRoundRect(6,6,18,18,2,2,paint);
+                break;
+            case DOCUMENT:
+                path(canvas, new float[]{6,3,14,3,19,8,19,21,6,21,6,3}, true);
+                path(canvas, new float[]{14,3,14,8,19,8}, false);
+                canvas.drawLine(9, 13, 16, 13, paint);
+                canvas.drawLine(9, 17, 16, 17, paint);
+                break;
+            case MORE:
+                paint.setStyle(Paint.Style.FILL);
+                for (int y = 6; y <= 18; y += 6) canvas.drawCircle(12,y,1.5f,paint);
+                break;
             case HOME:
                 path(canvas, new float[]{3,10,12,3,21,10,20,10,20,20,14,20,14,15,10,15,10,20,4,20,4,10}, true);
                 break;

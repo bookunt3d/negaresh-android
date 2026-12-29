@@ -12,6 +12,8 @@ export PATH="$JAVA_HOME/bin:$PATH"
 android="$ANDROID_SDK_ROOT/platforms/android-35/android.jar"
 tools="$ANDROID_SDK_ROOT/build-tools/35.0.0"
 
+# Java outputs must be rebuilt after classes or anonymous callbacks are removed.
+rm -rf -- build/classes build/dex build/generated
 mkdir -p build/{classes,dex,generated,package/assets}
 for file in en-fa.tzf.gz silero_vad.onnx.gz tinylid.bin.gz; do
     gzip -t "$MODELS_DIR/$file"

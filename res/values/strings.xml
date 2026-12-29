@@ -1,0 +1,4 @@
+<resources>
+    <string name="dictation_accessibility_label">تایپ صوتی نگارش</string>
+    <string name="dictation_accessibility_description">نگارش با لمس دکمهٔ شناور، متن گفتار را در کادر متنی فعال می‌نویسد. پردازش صدا روی همین دستگاه انجام می‌شود. کادرهای رمز عبور پشتیبانی نمی‌شوند.</string>
+</resources>

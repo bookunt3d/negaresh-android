@@ -38,6 +38,7 @@ final class Projects {
         String title;
         String state = "new";
         String detail = "";
+        String document;
         int progress = -1;
         String language = "auto";
         String glossary = "";
@@ -62,13 +63,15 @@ final class Projects {
                     .put("language", language).put("glossary", glossary)
                     .put("origin", origin).put("keep", keep).put("stereo", stereo)
                     .put("trimStart", trimStart).put("trimEnd", trimEnd)
-                    .put("updated", updated).put("segments", parts).put("marks", pins);
+                    .put("updated", updated).put("segments", parts).put("marks", pins)
+                    .put("document", document);
         }
 
         static Entry parse(String id, JSONObject value) throws JSONException {
             Entry entry = new Entry(id, value.getString("title"));
             entry.state = value.optString("state", "done");
             entry.detail = value.optString("detail");
+            if (!value.isNull("document")) entry.document = value.getString("document");
             entry.progress = Math.max(-1, Math.min(100, value.optInt("progress", -1)));
             entry.language = value.optString("language", "auto");
             entry.glossary = value.optString("glossary");
@@ -95,10 +98,17 @@ final class Projects {
         }
 
         String transcript() {
-            StringJoiner text = new StringJoiner("\n\n");
+            if (document != null) return document;
+            StringBuilder text = new StringBuilder();
+            String speaker = "";
             for (Segment segment : segments) {
-                if (!segment.text.isEmpty()) text.add(segment.speaker.isEmpty()
-                        ? segment.text : segment.speaker + " — " + segment.text);
+                if (segment.text.isEmpty()) continue;
+                if (text.length() > 0) text.append(speaker.equals(segment.speaker) ? " " : "\n\n");
+                if (!segment.speaker.isEmpty() && (text.length() == 0 || !speaker.equals(segment.speaker))) {
+                    text.append(segment.speaker).append(" — ");
+                }
+                text.append(segment.text);
+                speaker = segment.speaker;
             }
             return text.toString();
         }

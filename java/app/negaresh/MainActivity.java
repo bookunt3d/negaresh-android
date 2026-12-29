@@ -2,23 +2,16 @@ package app.negaresh;
 
 import android.Manifest;
 import android.app.Activity;
-import android.content.ClipData;
-import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
-import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
-import android.net.Uri;
-import android.os.Build;
 import android.os.Bundle;
-import android.text.TextUtils;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.WindowInsets;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -28,8 +21,6 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.IOException;
-import java.io.OutputStream;
-import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -37,7 +28,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class MainActivity extends Activity {
     static final String OPEN_RECORD = "app.negaresh.OPEN_RECORD";
-    private static final int SAVE_TEXT = 12;
+    static final String START_LIVE = "app.negaresh.START_LIVE";
     private static final int MICROPHONE_PERMISSION = 13;
     private static final int MODE_FILE = 0;
     private static final int MODE_LIVE = 1;
@@ -49,25 +40,29 @@ public final class MainActivity extends Activity {
     private static final String[] LANGUAGE_CODES = {"auto", "fa", "en"};
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
-    private final Button[] sourceButtons = new Button[2];
-    private final Button[] languageButtons = new Button[LANGUAGE_CODES.length];
     private final StringBuilder transcript = new StringBuilder();
-    private String exportText;
-    private String transcriptName;
     private String tentative = "";
     private int inputMode = MODE_LIVE;
     private int pendingMicMode = MODE_FILE;
     private int languageIndex;
     private AtomicBoolean active;
     private AtomicBoolean microphoneStop;
-    private TextView liveLanguageHint;
-    private Button openProject;
-    private Button extendedLanguageButton;
-    private Button markButton;
-    private Button captionButton;
     private android.app.Dialog caption;
     private TextView captionText;
-    private View microphoneTools;
+    private FrameLayout menu;
+    private TextView headerTitle;
+    private TextView timer;
+    private View meterRow;
+    private long captureStarted;
+    private boolean visible;
+    private final Runnable tick = new Runnable() {
+        @Override public void run() {
+            if (microphoneStop == null || microphoneStop.get()) return;
+            long seconds = (android.os.SystemClock.elapsedRealtime() - captureStarted) / 1000;
+            timer.setText("●  " + String.format(Locale.forLanguageTag("fa"), "%02d:%02d", seconds / 60, seconds % 60));
+            timer.postDelayed(this, 1000);
+        }
+    };
     private WaveMeter meter;
     private Projects projects;
     private Projects.Entry microphoneProject;
@@ -77,12 +72,6 @@ public final class MainActivity extends Activity {
     private volatile double latestRms;
     private String extendedLanguage;
     private Button startButton;
-    private TextView captureTitle;
-    private TextView captureHint;
-    private View idleWave;
-    private LinearLayout resultActions;
-    private Button copyButton;
-    private Button saveButton;
     private TextView status;
     private TextView output;
     private ProgressBar progress;
@@ -99,11 +88,13 @@ public final class MainActivity extends Activity {
                 ? (getIntent().getBooleanExtra(OPEN_RECORD, false) ? MODE_RECORD : MODE_LIVE)
                 : state.getInt("mode", MODE_LIVE);
         recentProject = state == null ? null : state.getString("result");
-        exportText = state == null ? null : state.getString("pendingExport");
         languageIndex = getPreferences(MODE_PRIVATE).getInt("language", 0);
         languageIndex = Math.max(0, Math.min(languageIndex, LANGUAGE_CODES.length - 1));
         buildScreen();
         if (recentProject != null) restoreTranscript();
+        if (state == null && getIntent().getBooleanExtra(START_LIVE, false)) {
+            startButton.post(() -> { if (!isFinishing() && active == null) toggleCapture(); });
+        }
     }
 
     @Override
@@ -117,7 +108,6 @@ public final class MainActivity extends Activity {
     protected void onSaveInstanceState(Bundle state) {
         state.putInt("mode", inputMode);
         state.putString("result", recentProject);
-        if (exportText != null && exportText.length() <= 12000) state.putString("pendingExport", exportText);
         super.onSaveInstanceState(state);
     }
 
@@ -126,7 +116,6 @@ public final class MainActivity extends Activity {
             Projects.Entry project = projects.read(recentProject);
             transcript.setLength(0);
             transcript.append(project.transcript());
-            transcriptName = project.title;
             if (transcript.length() > 0) renderTranscript();
             refreshControls();
         } catch (IOException | IllegalArgumentException ignored) {
@@ -159,123 +148,110 @@ public final class MainActivity extends Activity {
 
         LinearLayout header = row();
         header.setGravity(Gravity.CENTER_VERTICAL);
-        Button back = button("بازگشت", false, this::finish);
-        header.addView(back, new LinearLayout.LayoutParams(dp(76), -2));
-        TextView headerTitle = label("میکروفون", 23, INK, true);
-        LinearLayout.LayoutParams headerFill = new LinearLayout.LayoutParams(0,-2,1);
-        headerFill.setMarginStart(dp(12));
-        header.addView(headerTitle, headerFill);
-        openProject = button("باز کردن پروژه", false, this::showRecentProject);
-        header.addView(openProject);
+        header.addView(headerButton(Symbol.Shape.BACK, "بازگشت", v -> finish()));
+        headerTitle = label("", 23, INK, true);
+        header.addView(headerTitle, new LinearLayout.LayoutParams(0, -2, 1));
+        menu = headerButton(Symbol.Shape.MORE, "گزینه‌های ضبط", this::showCaptureMenu);
+        header.addView(menu);
         root.addView(header);
-        space(root, 12);
+        space(root, 9);
+
+        LinearLayout activity = row();
+        activity.setGravity(Gravity.CENTER_VERTICAL);
+        timer = label("●  ۰۰:۰۰", 15, TEAL, true);
+        timer.setTextDirection(View.TEXT_DIRECTION_LTR);
+        activity.addView(timer, new LinearLayout.LayoutParams(dp(82), -2));
+        meter = new WaveMeter(this, TEAL);
+        activity.addView(meter, new LinearLayout.LayoutParams(0, dp(44), 1));
+        meterRow = activity;
+        root.addView(activity);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         LinearLayout page = column();
-        page.setPadding(0, 0, 0, dp(16));
-        scroll.addView(page, new ScrollView.LayoutParams(-1,-2));
+        page.setPadding(0, dp(12), 0, dp(16));
+        scroll.addView(page, new ScrollView.LayoutParams(-1, -2));
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-
-        LinearLayout sources = row();
-        String[] titles = {"حالت زنده", "ضبط و تبدیل"};
-        for(int i=0;i<titles.length;i++){
-            final int mode=i+1;
-            sourceButtons[i]=button(titles[i],false,()->{
-                inputMode=mode;
-                setStatus("",MUTED);
-                refreshControls();
-            });
-            ui.cell(sources,sourceButtons[i]);
-        }
-        page.addView(sources);
-        space(page,10);
-
-        LinearLayout hero=column();
-        android.graphics.drawable.GradientDrawable gradient=new android.graphics.drawable.GradientDrawable(
-                android.graphics.drawable.GradientDrawable.Orientation.TR_BL,new int[]{0xff102b2a,0xff225949});
-        gradient.setCornerRadius(dp(21));
-        hero.setBackground(gradient);
-        hero.setPadding(dp(15),dp(14),dp(15),dp(14));
-        captureTitle=label("",22,0xfff4fff4,true);
-        hero.addView(captureTitle);
-        captureHint=label("",13,0xffd1ecdd,false);
-        hero.addView(captureHint);
-        Symbol idleWave = new Symbol(this,Symbol.Shape.LIVE_WAVE,0xff83d9b1);
-        this.idleWave=idleWave;
-        hero.addView(idleWave,new LinearLayout.LayoutParams(-1,dp(54)));
-        meter=new WaveMeter(this);
-        hero.addView(meter,new LinearLayout.LayoutParams(-1,dp(54)));
-        page.addView(hero);
-        space(page,12);
-
-        LinearLayout languages = card();
-        languages.addView(label("زبان گفتار",15,INK,true));
-        space(languages,5);
-        LinearLayout options=row();
-        String[] labels={"خودکار","فارسی","English"};
-        for(int i=0;i<labels.length;i++){
-            final int index=i;
-            languageButtons[i]=button(labels[i],false,()->{
-                languageIndex=index;
-                extendedLanguage=null;
-                getPreferences(MODE_PRIVATE).edit().putInt("language",index).apply();
-                refreshControls();
-            });
-            ui.cell(options,languageButtons[i]);
-        }
-        languages.addView(options);
-        extendedLanguageButton=button("زبان‌های نصب‌شدهٔ دیگر",false,this::chooseExtendedLanguage);
-        space(languages,5);
-        languages.addView(extendedLanguageButton);
-        liveLanguageHint=label("تشخیص خودکار بعد از مکث طولانی، زبان را بازبینی می‌کند.",12,MUTED,false);
-        languages.addView(liveLanguageHint);
-        page.addView(languages);
-        space(page,12);
-
-        LinearLayout result=card();
-        result.addView(label("متن گفتار",17,INK,true));
-        output=label("",16,INK,false);
-        output.setTextSize(getSharedPreferences("studio",MODE_PRIVATE).getInt("textSize",18));
+        output = label("", 18, INK, false);
+        output.setTextSize(getSharedPreferences("studio", MODE_PRIVATE).getInt("textSize", 18));
         output.setTextAlignment(View.TEXT_ALIGNMENT_TEXT_START);
         output.setTextIsSelectable(true);
-        output.setLineSpacing(dp(5),1.08f);
-        result.addView(output);
-        showOutputHint("بعد از شروع، متن اینجا ظاهر می‌شود.");
-        space(result,7);
-        resultActions=row();
-        copyButton=button("کپی متن",false,this::copyText);
-        saveButton=button("ذخیرهٔ TXT",false,this::openSavePicker);
-        ui.cell(resultActions,copyButton);
-        ui.cell(resultActions,saveButton);
-        result.addView(resultActions);
-        page.addView(result);
+        output.setLineSpacing(dp(6), 1.12f);
+        page.addView(output);
+        showOutputHint("پس از شروع ضبط، متن اینجا ظاهر می‌شود.");
 
-        LinearLayout dock=card();
-        progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
+        progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setMax(1000);
         progress.setProgressTintList(ColorStateList.valueOf(TEAL));
         progress.setIndeterminateTintList(ColorStateList.valueOf(TEAL));
         progress.setVisibility(View.GONE);
-        dock.addView(progress,new LinearLayout.LayoutParams(-1,dp(7)));
-        status=label("",13,MUTED,false);
+        root.addView(progress, new LinearLayout.LayoutParams(-1, dp(5)));
+        status = label("", 13, MUTED, false);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         status.setVisibility(View.GONE);
-        dock.addView(status);
-        LinearLayout utilities=row();
-        markButton=button("نشانک",false,this::addMark);
-        captionButton=button("زیرنویس تمام‌صفحه",false,this::openCaption);
-        ui.cell(utilities,markButton);
-        ui.cell(utilities,captionButton);
-        microphoneTools=utilities;
-        dock.addView(utilities);
-        startButton=button("شروع حالت زنده",true,this::toggleCapture);
-        dock.addView(startButton,new LinearLayout.LayoutParams(-1,-2));
-        root.addView(dock);
-        space(root,7);
-        ui.systemBars(this,root);
+        root.addView(status);
+        space(root, 8);
+        startButton = button("شروع ضبط", true, this::toggleCapture);
+        startButton.setTextSize(17);
+        root.addView(startButton, new LinearLayout.LayoutParams(-1, dp(55)));
+        space(root, 9);
+        ui.systemBars(this, root);
         setContentView(root);
         refreshControls();
+    }
+
+    private FrameLayout headerButton(Symbol.Shape glyph, String label, View.OnClickListener action) {
+        FrameLayout frame = new FrameLayout(this);
+        frame.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(48)));
+        frame.addView(new Symbol(this, glyph, INK), new FrameLayout.LayoutParams(dp(28), dp(28), Gravity.CENTER));
+        frame.setContentDescription(label);
+        frame.setFocusable(true);
+        frame.setOnClickListener(action);
+        return frame;
+    }
+
+    private void showCaptureMenu(View anchor) {
+        android.widget.PopupMenu popup = new android.widget.PopupMenu(this, anchor);
+        if (active == null) {
+            popup.getMenu().add("زبان گفتار").setOnMenuItemClickListener(item -> { chooseCaptureLanguage(); return true; });
+            popup.getMenu().add(inputMode == MODE_LIVE ? "تبدیل پس از پایان ضبط" : "ضبط زنده")
+                    .setOnMenuItemClickListener(item -> {
+                        inputMode = inputMode == MODE_LIVE ? MODE_RECORD : MODE_LIVE;
+                        setStatus("", MUTED);
+                        refreshControls();
+                        return true;
+                    });
+            if (recentProject != null) popup.getMenu().add("باز کردن متن")
+                    .setOnMenuItemClickListener(item -> { showRecentProject(); return true; });
+        }
+        if (microphoneStop != null && !microphoneStop.get()) popup.getMenu().add("ثبت نشانک")
+                .setOnMenuItemClickListener(item -> { addMark(); return true; });
+        if (inputMode == MODE_LIVE && (microphoneStop != null || transcript.length() > 0))
+            popup.getMenu().add("نمایش تمام‌صفحه").setOnMenuItemClickListener(item -> { openCaption(); return true; });
+        popup.show();
+    }
+
+    private void chooseCaptureLanguage() {
+        try {
+            String[] codes = new ModelPacks(this).languages();
+            String[] names = new String[codes.length];
+            int checked = 0;
+            String current = extendedLanguage == null ? LANGUAGE_CODES[languageIndex] : extendedLanguage;
+            for (int i = 0; i < names.length; i++) {
+                names[i] = ModelPacks.languageName(codes[i]);
+                if (codes[i].equals(current)) checked = i;
+            }
+            new android.app.AlertDialog.Builder(this).setTitle("زبان گفتار")
+                    .setSingleChoiceItems(names, checked, (dialog, choice) -> {
+                        extendedLanguage = choice < LANGUAGE_CODES.length ? null : codes[choice];
+                        if (extendedLanguage == null) {
+                            languageIndex = java.util.Arrays.asList(LANGUAGE_CODES).indexOf(codes[choice]);
+                            if (languageIndex < 0) languageIndex = 0;
+                            getPreferences(MODE_PRIVATE).edit().putInt("language", languageIndex).apply();
+                        }
+                        dialog.dismiss();
+                    }).show();
+        } catch (IOException error) { setStatus("فهرست زبان‌ها در دسترس نیست.", ERROR); }
     }
 
     private void toggleCapture() {
@@ -319,11 +295,14 @@ public final class MainActivity extends Activity {
         captureSeconds = 0;
         active = cancelled;
         microphoneStop = endRecording;
-        if (endRecording != null) getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        transcriptName = "نگارش-میکروفون";
+        captureStarted = android.os.SystemClock.elapsedRealtime();
+        timer.removeCallbacks(tick);
+        tick.run();
+        getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         transcript.setLength(0);
         tentative = "";
-        showOutputHint("متن در طول پردازش اینجا نمایش داده می‌شود.");
+        setStatus("", MUTED);
+        showOutputHint(mode == MODE_LIVE ? "در انتظار گفتار…" : "متن پس از پایان ضبط آماده می‌شود.");
         progress.setIndeterminate(true);
         progress.setVisibility(View.VISIBLE);
         refreshControls();
@@ -368,8 +347,7 @@ public final class MainActivity extends Activity {
         return new Transcriber.Events() {
             @Override public void phase(String message) {
                 runOnUiThread(() -> {
-                    if (active == job && !job.get()
-                            && (microphoneStop == null || !microphoneStop.get())) {
+                    if (active == job && !job.get() && microphoneStop == null) {
                         setStatus(message, MUTED);
                     }
                 });
@@ -386,7 +364,7 @@ public final class MainActivity extends Activity {
                         progress.setIndeterminate(false);
                         int amount = (int) Math.min(970, 1000 * seconds / duration);
                         progress.setProgress(amount);
-                        setStatus("در حال تبدیل… " + String.format(new Locale("fa"), "%d٪", amount / 10),
+                        setStatus("در حال تبدیل… " + String.format(Locale.forLanguageTag("fa"), "%d٪", amount / 10),
                                 MUTED);
                     } else if (microphoneStop != null && !microphoneStop.get()) {
                         progress.setVisibility(View.GONE);
@@ -506,55 +484,17 @@ public final class MainActivity extends Activity {
         }
         else renderTranscript();
         refreshControls();
+        if (visible && completed && error == null && !job.get() && transcript.length() > 0) showRecentProject();
     }
 
-    private void copyText() {
-        ClipboardManager clipboard = getSystemService(ClipboardManager.class);
-        clipboard.setPrimaryClip(ClipData.newPlainText("نگارش", transcript.toString()));
-        if (Build.VERSION.SDK_INT < 33) {
-            Toast.makeText(this, "متن کپی شد.", Toast.LENGTH_SHORT).show();
-        }
-    }
-
-    private void openSavePicker() {
-        exportText = transcript.toString();
-        String base = transcriptName.replaceFirst("\\.[^.]+$", "");
-        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT)
-                .addCategory(Intent.CATEGORY_OPENABLE)
-                .setType("text/plain")
-                .putExtra(Intent.EXTRA_TITLE, base + ".txt");
-        startActivityForResult(intent, SAVE_TEXT);
-    }
-
-    private void writeText(Uri target, String text) {
-        if (text == null) return;
-        worker.execute(() -> {
-            String message;
-            try (OutputStream stream = getContentResolver().openOutputStream(target, "wt")) {
-                if (stream == null) throw new IOException("Destination unavailable");
-                stream.write(text.getBytes(StandardCharsets.UTF_8));
-                message = "فایل متن ذخیره شد.";
-            } catch (IOException | RuntimeException error) {
-                Log.w("Negaresh", "Unable to save transcript", error);
-                message = "ذخیرهٔ فایل ممکن نبود.";
-            }
-            final String toast = message;
-            runOnUiThread(() -> Toast.makeText(this, toast, Toast.LENGTH_SHORT).show());
-        });
-    }
-
-    @Override
-    protected void onActivityResult(int request, int result, Intent data) {
-        super.onActivityResult(request, result, data);
-        Uri uri = result == RESULT_OK && data != null ? data.getData() : null;
-        if (request == SAVE_TEXT) {
-            if (uri != null) writeText(uri, exportText);
-            exportText = null;
-        }
+    @Override protected void onStart() {
+        super.onStart();
+        visible = true;
     }
 
     @Override
     protected void onStop() {
+        visible = false;
         if (microphoneStop != null && startButton != null && !microphoneStop.getAndSet(true)) {
             startButton.setEnabled(false);
             setStatus("در حال نهایی‌کردن…", MUTED);
@@ -565,6 +505,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         if (active != null) active.set(true);
+        if (timer != null) timer.removeCallbacks(tick);
         if (caption != null) caption.dismiss();
         if (microphoneProject != null) {
             activeMicrophoneId = null;
@@ -576,67 +517,20 @@ public final class MainActivity extends Activity {
     }
 
     private void refreshControls() {
-        boolean busy = active != null;
-        boolean live = inputMode == MODE_LIVE;
-        liveLanguageHint.setVisibility(live && languageIndex == 0 && extendedLanguage == null ? View.VISIBLE : View.GONE);
-        for (int i = 0; i < sourceButtons.length; ++i) {
-            Button button = sourceButtons[i];
-            button.setEnabled(!busy);
-            button.setSelected(i+1 == inputMode);
-            styleButton(button, false, button.isSelected());
-        }
-        openProject.setVisibility(recentProject != null && !busy ? View.VISIBLE : View.GONE);
-        extendedLanguageButton.setEnabled(!busy);
-        extendedLanguageButton.setText(extendedLanguage == null ? "زبان‌های نصب‌شدهٔ دیگر"
-                : ModelPacks.languageName(extendedLanguage));
         boolean capturing = microphoneStop != null;
-        boolean hasText = transcript.length() > 0;
-        microphoneTools.setVisibility(capturing || live && hasText ? View.VISIBLE : View.GONE);
-        meter.setVisibility(capturing ? View.VISIBLE : View.GONE);
-        idleWave.setVisibility(capturing ? View.GONE : View.VISIBLE);
-        captureTitle.setText(live ? "گفتار زنده" : "ضبط با میکروفون");
-        captureHint.setText(live ? "هنگام صحبت، متن را روی صفحه ببین." : "پس از پایان ضبط، متن آماده می‌شود.");
-        markButton.setVisibility(capturing ? View.VISIBLE : View.GONE);
-        markButton.setEnabled(capturing && !microphoneStop.get());
-        captionButton.setVisibility(live ? View.VISIBLE : View.GONE);
-        captionButton.setEnabled(capturing || hasText);
-        startButton.setEnabled(!capturing || !microphoneStop.get());
-        if (capturing) startButton.setText(live ? "پایان حالت زنده" : "پایان ضبط و تبدیل");
-        else if (busy) startButton.setText("توقف پردازش");
-        else startButton.setText(live ? "شروع حالت زنده" : "شروع ضبط");
+        boolean pendingStop = capturing && microphoneStop.get();
+        headerTitle.setText(inputMode == MODE_LIVE ? "ضبط زنده" : "ضبط صدا");
+        meterRow.setVisibility(capturing ? View.VISIBLE : View.GONE);
+        menu.setVisibility(active == null || capturing ? View.VISIBLE : View.INVISIBLE);
+        startButton.setEnabled(!pendingStop);
+        startButton.setText(capturing ? "پایان ضبط" : active != null ? "توقف پردازش" : "شروع ضبط");
         styleButton(startButton, true, false);
-        for (int i=0;i<languageButtons.length;i++) {
-            Button button=languageButtons[i];
-            button.setEnabled(!busy);
-            button.setSelected(i==languageIndex && extendedLanguage==null);
-            styleButton(button,false,button.isSelected());
-        }
-        copyButton.setEnabled(!busy && hasText);
-        saveButton.setEnabled(!busy && hasText);
-        resultActions.setVisibility(!busy && hasText ? View.VISIBLE : View.GONE);
     }
 
     private Button button(String text, boolean primary, Runnable action) {
         Button view = button(text, primary);
         view.setOnClickListener(button -> action.run());
         return view;
-    }
-
-    private void chooseExtendedLanguage() {
-        try {
-            String[] codes = new ModelPacks(this).languages();
-            if (codes.length <= 3) {
-                startActivity(new Intent(this, StudioActivity.class).putExtra("settings", true));
-                return;
-            }
-            String[] additional = java.util.Arrays.copyOfRange(codes, 3, codes.length);
-            String[] labels = new String[additional.length];
-            for (int i=0;i<labels.length;i++) labels[i] = ModelPacks.languageName(additional[i]);
-            new android.app.AlertDialog.Builder(this).setTitle("زبان‌های نصب‌شده").setItems(labels,(d,i)->{
-                extendedLanguage=additional[i];
-                refreshControls();
-            }).show();
-        } catch (IOException error) { setStatus("فهرست زبان‌ها در دسترس نیست.", ERROR); }
     }
 
     private void saveProject(Projects.Entry project) {
@@ -652,9 +546,10 @@ public final class MainActivity extends Activity {
     }
 
     private void showRecentProject() {
-        if (recentProject != null) startActivity(new Intent(this, StudioActivity.class)
-                .putExtra(ConversionService.EXTRA_PROJECT, recentProject)
+        if (recentProject == null) return;
+        startActivity(new Intent(this, StudioActivity.class).putExtra(ConversionService.EXTRA_PROJECT, recentProject)
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP));
+        finish();
     }
 
     private void openCaption() {
@@ -689,8 +584,10 @@ public final class MainActivity extends Activity {
     private static final class WaveMeter extends View {
         private final float[] peaks = new float[40];
         private final android.graphics.Paint paint = new android.graphics.Paint(3);
-        WaveMeter(android.content.Context context) {
+        private final int color;
+        WaveMeter(android.content.Context context, int color) {
             super(context);
+            this.color = color;
             setContentDescription("سطح صدای ورودی");
         }
         void add(double peak) {
@@ -699,7 +596,7 @@ public final class MainActivity extends Activity {
             invalidate();
         }
         @Override protected void onDraw(android.graphics.Canvas canvas) {
-            paint.setColor(0xff9adebc);
+            paint.setColor(color);
             float spacing=(float)getWidth()/peaks.length;
             float middle=getHeight()/2f;
             paint.setStrokeWidth(Math.max(1,spacing*.46f));
@@ -731,13 +628,6 @@ public final class MainActivity extends Activity {
 
     private LinearLayout row() {
         return new LinearLayout(this);
-    }
-
-    private LinearLayout card() {
-        LinearLayout view = column();
-        view.setPadding(dp(15), dp(13), dp(15), dp(14));
-        view.setBackground(round(WHITE, 19, LINE));
-        return view;
     }
 
     private TextView label(String text, int size, int color, boolean bold) {

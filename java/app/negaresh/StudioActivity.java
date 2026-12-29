@@ -34,7 +34,8 @@ public final class StudioActivity extends Activity {
     private ScrollView bodyScroll;
     private TextView conversionPhase;
     private ProgressBar conversionProgress;
-    private LinearLayout editorSegments;
+    private TextView liveDocument;
+    private boolean timing;
     private boolean stopRequested;
     private Projects.Entry entry;
     private int tab;
@@ -77,16 +78,27 @@ public final class StudioActivity extends Activity {
         else registerReceiver(projectUpdates, updates);
         changesListening = true;
         reconcile();
-        if (saved != null && saved.getString("project") != null) showProject(saved.getString("project"));
+        if (saved != null && saved.getString("project") != null) {
+            timing = saved.getBoolean("timing");
+            showProject(saved.getString("project"));
+        }
         else if (saved != null && saved.getInt("tab") == 0) showLibrary();
         else if (saved != null && saved.getInt("tab") == 2) showSettings();
         else showHome();
-        if (saved == null) handle(getIntent());
+        if (saved == null) {
+            handle(getIntent());
+            if (Intent.ACTION_MAIN.equals(getIntent().getAction())
+                    && !preferences().getBoolean(DictationSetup.INTRO_SEEN, false)) {
+                preferences().edit().putBoolean(DictationSetup.INTRO_SEEN, true).apply();
+                openDictationSetup();
+            }
+        }
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
         persist();
         state.putInt("tab", tab);
+        state.putBoolean("timing", timing);
         if (entry != null) state.putString("project", entry.id);
         if (importing != null) state.putString("pack", importing.id);
         if (exportEntry != null) {
@@ -111,6 +123,7 @@ public final class StudioActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         if (tab == 3 && recent != null) refreshRecent();
+        if (tab == 2) showSettings();
         if (tab == 0 && list != null) refreshLibrary();
     }
 
@@ -155,29 +168,17 @@ public final class StudioActivity extends Activity {
         LinearLayout header = ui.row();
         header.setGravity(android.view.Gravity.CENTER_VERTICAL);
         header.setMinimumHeight(ui.dp(64));
-        Symbol mark = new Symbol(this, tab == 1 ? Symbol.Shape.BACK : Symbol.Shape.WAVE, ui.accent);
-        mark.setBackground(ui.background(ui.tint, 0, 14));
-        header.addView(mark, new LinearLayout.LayoutParams(ui.dp(40), ui.dp(40)));
-        if (tab == 1) {
-            mark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
-            mark.setContentDescription("بازگشت به پروژه‌ها");
-            mark.setOnClickListener(view -> showLibrary());
-        }
+        if (tab == 1) header.addView(iconButton(Symbol.Shape.BACK,
+                timing ? "بازگشت به متن" : "بازگشت به متن‌ها", this::onBackPressed));
         LinearLayout heading = ui.column();
-        LinearLayout.LayoutParams fill = new LinearLayout.LayoutParams(0,-2,1);
-        fill.setMarginStart(ui.dp(10));
         TextView name = ui.label(title, tab == 3 ? 23 : 21, ui.ink, true);
         name.setMaxLines(1);
         name.setEllipsize(TextUtils.TruncateAt.END);
         heading.addView(name);
         if (!subtitle.isEmpty()) heading.addView(ui.label(subtitle,12,ui.muted,false));
-        header.addView(heading,fill);
-        if (tab == 3) {
-            TextView offline=ui.label("آفلاین",12,ui.accent,true);
-            offline.setPadding(ui.dp(10),ui.dp(5),ui.dp(10),ui.dp(5));
-            offline.setBackground(ui.background(ui.tint,0,20));
-            header.addView(offline);
-        }
+        header.addView(heading,new LinearLayout.LayoutParams(0,-2,1));
+        if (tab == 3) header.addView(iconButton(Symbol.Shape.SETTINGS, "تنظیمات", this::showSettings));
+        if (tab == 1 && !isBusy(entry)) header.addView(iconButton(Symbol.Shape.MORE, "گزینه‌های متن", this::projectOptions));
         root.addView(header);
         ui.gap(root, 11);
 
@@ -189,23 +190,43 @@ public final class StudioActivity extends Activity {
         content.setPadding(0, 0, 0, ui.dp(18));
         scroll.addView(content);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        LinearLayout navigation = ui.row();
-        navigation.setPadding(ui.dp(5), ui.dp(4), ui.dp(5), ui.dp(4));
-        navigation.setBackground(ui.background(ui.panel, ui.line, 18));
-        ui.cell(navigation, ui.tab("خانه", Symbol.Shape.HOME, tab == 3, this::showHome));
-        ui.cell(navigation, ui.tab("پروژه‌ها", Symbol.Shape.FOLDER, tab == 0 || tab == 1, this::showLibrary));
-        ui.cell(navigation, ui.tab("تنظیمات", Symbol.Shape.SETTINGS, tab == 2, this::showSettings));
-        root.addView(navigation);
-        ui.gap(root, 8);
+        if (tab != 1) {
+            divider(root);
+            LinearLayout navigation = ui.row();
+            ui.cell(navigation, ui.tab("خانه", Symbol.Shape.HOME, tab == 3, this::showHome));
+            ui.cell(navigation, ui.tab("متن‌ها", Symbol.Shape.DOCUMENT, tab == 0, this::showLibrary));
+            ui.cell(navigation, ui.tab("تنظیمات", Symbol.Shape.SETTINGS, tab == 2, this::showSettings));
+            root.addView(navigation);
+            ui.gap(root, 5);
+        }
         ui.systemBars(this, root);
         setContentView(root);
     }
 
     private LinearLayout recent;
 
-    private void openMicrophone(boolean record) {
+    private View iconButton(Symbol.Shape shape, String label, Runnable action) {
+        android.widget.FrameLayout touch = new android.widget.FrameLayout(this);
+        touch.setLayoutParams(new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
+        touch.addView(new Symbol(this, shape, ui.ink),
+                new android.widget.FrameLayout.LayoutParams(ui.dp(28), ui.dp(28), android.view.Gravity.CENTER));
+        touch.setContentDescription(label);
+        touch.setFocusable(true);
+        touch.setOnClickListener(view -> action.run());
+        return touch;
+    }
+
+    private void divider(LinearLayout parent) {
+        View line = new View(this);
+        line.setBackgroundColor(ui.line);
+        parent.addView(line, new LinearLayout.LayoutParams(-1, ui.dp(1)));
+    }
+
+    private void openDictationSetup() { startActivity(new Intent(this, DictationSetup.class)); }
+
+    private void openMicrophone() {
         persist();
-        startActivity(new Intent(this, MainActivity.class).putExtra(MainActivity.OPEN_RECORD, record));
+        startActivity(new Intent(this, MainActivity.class).putExtra(MainActivity.START_LIVE, true));
     }
 
     private void showHome() {
@@ -213,72 +234,54 @@ public final class StudioActivity extends Activity {
         releasePlayer();
         entry = null;
         tab = 3;
-        frame("نگارش", "تبدیل گفتار به متن");
-        LinearLayout hero = ui.column();
-        hero.setPadding(ui.dp(19),ui.dp(17),ui.dp(19),ui.dp(17));
-        android.graphics.drawable.GradientDrawable gradient = new android.graphics.drawable.GradientDrawable(
-                android.graphics.drawable.GradientDrawable.Orientation.TR_BL,
-                new int[]{0xff0b2526,0xff154f47,0xff276247});
-        gradient.setCornerRadius(ui.dp(23));
-        hero.setBackground(gradient);
-        hero.addView(ui.label("گفتار زنده",26,0xfff6fff7,true));
-        hero.addView(ui.label("هم‌زمان با حرف‌زدن، متن را ببین.",14,0xffc8e9d9,false));
-        Symbol wave = new Symbol(this,Symbol.Shape.LIVE_WAVE,0xff8bdcc0);
-        hero.addView(wave,new LinearLayout.LayoutParams(-1,ui.dp(52)));
-        hero.addView(ui.action("ورود به حالت زنده",0xff143b30,0xffc1efd7,()->openMicrophone(false)));
-        content.addView(hero);
-
-        ui.gap(content,11);
-        LinearLayout sources = ui.row();
-        ui.cell(sources,sourceCard(Symbol.Shape.FOLDER,"باز کردن فایل","صوت یا ویدیو",this::chooseFiles));
-        ui.cell(sources,sourceCard(Symbol.Shape.MIC,"ضبط صدا","تبدیل پس از توقف",()->openMicrophone(true)));
-        content.addView(sources);
-
-        ui.gap(content,19);
-        LinearLayout title = ui.row();
-        title.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        TextView name = ui.label("پروژه‌های اخیر",18,ui.ink,true);
-        title.addView(name,new LinearLayout.LayoutParams(0,-2,1));
-        title.addView(ui.action("همهٔ پروژه‌ها",ui.accent,ui.tint,this::showLibrary));
-        content.addView(title);
-        ui.gap(content,8);
+        timing = false;
+        frame("نگارش", "");
+        ui.gap(content, 21);
+        content.addView(ui.label("تبدیل صدا به متن", 28, ui.ink, true));
+        ui.gap(content, 18);
+        Button record = ui.button("شروع ضبط", true, this::openMicrophone);
+        record.setTextSize(17);
+        content.addView(record, new LinearLayout.LayoutParams(-1, ui.dp(60)));
+        ui.gap(content, 9);
+        Button file = ui.button("انتخاب فایل صوتی", false, this::chooseFiles);
+        file.setTextSize(16);
+        content.addView(file, new LinearLayout.LayoutParams(-1, ui.dp(56)));
+        ui.gap(content, 30);
+        divider(content);
+        ui.gap(content, 15);
+        content.addView(ui.label("متن‌های اخیر", 18, ui.ink, true));
+        ui.gap(content, 7);
         recent = ui.column();
         content.addView(recent);
         refreshRecent();
     }
 
-    private View sourceCard(Symbol.Shape icon,String name,String info,Runnable action) {
-        LinearLayout card=ui.card();
-        Symbol symbol=new Symbol(this,icon,ui.accent);
-        symbol.setBackground(ui.background(ui.tint,0,10));
-        card.addView(symbol,new LinearLayout.LayoutParams(ui.dp(34),ui.dp(34)));
-        ui.gap(card,4);
-        card.addView(ui.label(name,15,ui.ink,true));
-        card.addView(ui.label(info,12,ui.muted,false));
-        card.setFocusable(true);
-        card.setOnClickListener(v->action.run());
-        return card;
-    }
-
     private void refreshRecent() {
-        if(tab!=3 || recent==null)return;
+        if (tab != 3 || recent == null) return;
         recent.removeAllViews();
-        List<Projects.Entry> entries=projects.all();
-        if(entries.isEmpty()){
-            LinearLayout empty=ui.card();
-            empty.addView(ui.label("نتیجهٔ اولین تبدیل اینجا ذخیره می‌شود.",14,ui.muted,false));
-            recent.addView(empty);
+        List<Projects.Entry> entries = projects.all();
+        if (entries.isEmpty()) {
+            recent.addView(ui.label("هنوز متنی ذخیره نشده است.", 14, ui.muted, false));
             return;
         }
-        for (int i=0;i<Math.min(3,entries.size());i++) {
-            Projects.Entry project=entries.get(i);
-            LinearLayout row=ui.card();
-            row.addView(ui.label(project.title,15,ui.ink,true));
-            row.addView(ui.label(state(project.state)+" · "+project.segments.size()+" بند",12,ui.muted,false));
+        for (int i = 0; i < Math.min(3, entries.size()); i++) {
+            Projects.Entry project = entries.get(i);
+            LinearLayout row = ui.row();
+            row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            row.setMinimumHeight(ui.dp(60));
+            Symbol symbol = new Symbol(this, Symbol.Shape.DOCUMENT, ui.accent);
+            symbol.setBackground(ui.background(ui.tint, 0, 10));
+            row.addView(symbol, new LinearLayout.LayoutParams(ui.dp(34), ui.dp(34)));
+            TextView title = ui.label(project.title, 16, ui.ink, true);
+            title.setMaxLines(2);
+            LinearLayout.LayoutParams fill = new LinearLayout.LayoutParams(0, -2, 1);
+            fill.setMarginStart(ui.dp(12));
+            row.addView(title, fill);
+            if (!"done".equals(project.state)) row.addView(ui.label(state(project.state),12,ui.muted,false));
             row.setFocusable(true);
-            row.setOnClickListener(v->showProject(project.id));
+            row.setOnClickListener(v -> showProject(project.id));
             recent.addView(row);
-            ui.gap(recent,6);
+            divider(recent);
         }
     }
 
@@ -289,6 +292,7 @@ public final class StudioActivity extends Activity {
         releasePlayer();
         entry = null;
         tab = 0;
+        timing = false;
         frame("کتابخانهٔ نگارش", "پروژه‌ها و متن‌ها روی همین دستگاه");
         LinearLayout controls = ui.row();
         ui.cell(controls, ui.button("افزودن فایل", true, this::chooseFiles));
@@ -533,7 +537,10 @@ public final class StudioActivity extends Activity {
 
     private void showProject(String id) {
         persist();
-        if (entry == null || !entry.id.equals(id)) projectFilter="";
+        if (entry == null || !entry.id.equals(id)) {
+            projectFilter = "";
+            if (tab == 1 || entry != null) timing = false;
+        }
         try { entry = projects.read(id); }
         catch (IOException | IllegalArgumentException error) { showLibrary(); toast("پروژه در دسترس نیست."); return; }
         releasePlayer();
@@ -541,7 +548,8 @@ public final class StudioActivity extends Activity {
         stopRequested = false;
         conversionPhase = null;
         conversionProgress = null;
-        frame(entry.title, state(entry.state) + " · " + ModelPacks.languageName(entry.language));
+        frame(timing ? "بازبینی زمان‌دار" : entry.title, "");
+        liveDocument = null;
         Projects.Entry project = entry;
         if (isBusy(project)) {
             LinearLayout progressCard=ui.card();
@@ -575,13 +583,17 @@ public final class StudioActivity extends Activity {
                 content.addView(notice);
                 ui.gap(content,8);
             }
-            LinearLayout actions = ui.row();
-            ui.cell(actions, ui.button("خروجی", true, this::chooseExport));
-            ui.cell(actions, ui.button("یادداشت جلسه", false, this::meetingNotes));
-            ui.cell(actions, ui.button("گزینه‌ها", false, this::projectOptions));
-            content.addView(actions);
         }
         ui.gap(content, 8);
+        if (!timing || isBusy(project)) {
+            showDocument(project);
+            return;
+        }
+        if (project.document != null) {
+            content.addView(ui.label("ویرایش‌های متن پیوسته جداگانه ذخیره می‌شوند. برای اصلاح زیرنویس، متن هر بند را اینجا ویرایش کن.",
+                    13, ui.muted, false));
+            ui.gap(content, 9);
+        }
         if (projects.audio(id).isFile() && !isBusy(project)) addPlayer(project);
         if (!project.marks.isEmpty()) {
             ui.gap(content, 8);
@@ -592,10 +604,57 @@ public final class StudioActivity extends Activity {
         content.addView(query);
         ui.gap(content, 8);
         LinearLayout segments = ui.column();
-        editorSegments = segments;
         content.addView(segments);
         listen(query, value -> { projectFilter = value; renderSegments(segments); });
         renderSegments(segments);
+    }
+
+    private void showDocument(Projects.Entry project) {
+        if (isBusy(project)) {
+            liveDocument = ui.label(project.transcript(), textSize, ui.ink, false);
+            liveDocument.setLineSpacing(ui.dp(5), 1.12f);
+            content.addView(liveDocument);
+            return;
+        }
+        EditText document = ui.field(project.transcript(), "متنی برای نمایش وجود ندارد.", true);
+        document.setTextSize(textSize);
+        document.setLineSpacing(ui.dp(6), 1.12f);
+        document.setBackgroundColor(android.graphics.Color.TRANSPARENT);
+        document.setPadding(0, ui.dp(8), 0, ui.dp(20));
+        document.setHorizontallyScrolling(false);
+        document.setMinLines(4);
+        root.setFocusableInTouchMode(true);
+        root.requestFocus();
+        content.addView(document, new LinearLayout.LayoutParams(-1, -2));
+        listen(document, value -> { project.document = value; changed(); });
+
+        divider(root);
+        ui.gap(root, 9);
+        LinearLayout dock = ui.row();
+        ui.cell(dock, ui.button("کپی متن", true, () -> clipboard(project.transcript())));
+        ui.cell(dock, ui.button("اشتراک‌گذاری", false, () -> share(project)));
+        root.addView(dock);
+        ui.gap(root, 8);
+    }
+
+    private void share(Projects.Entry project) {
+        persist();
+        String text = project.transcript();
+        if (text.isEmpty()) {
+            toast("متن خالی است.");
+        } else if (text.length() > 100_000) {
+            toast("برای اشتراک متن بلند، یک فایل خروجی بگیر.");
+            chooseExport();
+        } else {
+            Intent share = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text);
+            startActivity(Intent.createChooser(share, "اشتراک‌گذاری متن"));
+        }
+    }
+
+    private void toggleTiming() {
+        if (entry == null) return;
+        timing = !timing;
+        showProject(entry.id);
     }
 
     private void refreshConversion() {
@@ -607,10 +666,6 @@ public final class StudioActivity extends Activity {
                 bodyScroll.post(() -> bodyScroll.scrollTo(0, scroll));
                 return;
             }
-            boolean moreText = update.segments.size() != entry.segments.size()
-                    || update.updated != entry.updated && !update.segments.isEmpty()
-                    && entry.segments.size() == update.segments.size()
-                    && !entry.segments.get(0).text.equals(update.segments.get(0).text);
             entry = update;
             if (conversionPhase != null && !stopRequested) conversionPhase.setText(
                     update.detail.isEmpty() ? state(update.state) : update.detail);
@@ -621,9 +676,9 @@ public final class StudioActivity extends Activity {
                 }
                 if (!indeterminate) conversionProgress.setProgress(update.progress);
             }
-            if (moreText && editorSegments != null) {
-                renderSegments(editorSegments);
-                bodyScroll.post(() -> bodyScroll.scrollTo(0, scroll));
+            if (liveDocument != null) {
+                String text = update.transcript();
+                if (!text.contentEquals(liveDocument.getText())) liveDocument.setText(text);
             }
         } catch (IOException error) {
             android.util.Log.w("Negaresh", "Unable to refresh conversion", error);
@@ -908,9 +963,13 @@ public final class StudioActivity extends Activity {
 
     private void projectOptions() {
         Projects.Entry project = entry;
-        String[] options = {"تغییر عنوان", "کپی متن", "تبدیل دوبارهٔ کل فایل", "حذف صدا", "حذف پروژه"};
-        new AlertDialog.Builder(this).setTitle("گزینه‌های پروژه").setItems(options,(dialog,choice)->{
-            if (choice==0) {
+        String[] options = {timing ? "متن پیوسته" : "بازبینی زمان‌دار و پخش صدا", "خروجی فایل و زیرنویس",
+                "یادداشت جلسه", "تغییر عنوان", "تبدیل دوبارهٔ کل فایل", "حذف صدا", "حذف پروژه"};
+        new AlertDialog.Builder(this).setTitle("گزینه‌های متن").setItems(options,(dialog,choice)->{
+            if (choice == 0) toggleTiming();
+            else if (choice == 1) chooseExport();
+            else if (choice == 2) meetingNotes();
+            else if (choice==3) {
                 EditText title=ui.field(project.title,"عنوان",false);
                 new AlertDialog.Builder(this).setTitle("عنوان پروژه").setView(wrap(title))
                         .setPositiveButton("ذخیره",(d,b)->{
@@ -918,9 +977,8 @@ public final class StudioActivity extends Activity {
                             if(project.title.isEmpty())project.title="بی‌عنوان";
                             changed(); showProject(project.id);
                         }).setNegativeButton("انصراف",null).show();
-            } else if (choice==1) clipboard(project.transcript());
-            else if (choice==2) retry(project);
-            else confirmDeletion(project, choice==4);
+            } else if (choice==4) retry(project);
+            else confirmDeletion(project, choice==6);
         }).show();
     }
 
@@ -950,7 +1008,9 @@ public final class StudioActivity extends Activity {
             form.addView(from);
             form.addView(to);
             if (!project.segments.isEmpty()) form.addView(ui.label(
-                    "اولین بند جدید جایگزین متن قبلی می‌شود.",13,ui.muted,false));
+                    project.document == null ? "اولین بند جدید جایگزین متن قبلی می‌شود."
+                            : "تبدیل دوباره بندهای زمان‌دار را جایگزین می‌کند. متن پیوستهٔ ویرایش‌شده حفظ می‌شود.",
+                    13,ui.muted,false));
             AlertDialog dialog=new AlertDialog.Builder(this).setTitle("تلاش دوباره")
                     .setView(scrollForm(form)).setNegativeButton("انصراف",null).setPositiveButton("تبدیل",null).create();
             dialog.setOnShowListener(x -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
@@ -1011,7 +1071,24 @@ public final class StudioActivity extends Activity {
         releasePlayer();
         tab=2;
         entry=null;
-        frame("زبان‌ها و تنظیمات", "بسته‌ها فقط یک‌بار دریافت می‌شوند");
+        frame("تنظیمات", "");
+        LinearLayout dictation = ui.card();
+        dictation.addView(ui.label("تایپ صوتی در برنامه‌های دیگر", 17, ui.ink, true));
+        boolean enabled = preferences().getBoolean(DictationSetup.ENABLED, false);
+        boolean ready = DictationSetup.microphone(this) && DictationSetup.accessibility(this)
+                && android.provider.Settings.canDrawOverlays(this);
+        if (enabled && ready) {
+            CheckBox bubble = checkbox("دکمهٔ شناور فعال است", true);
+            bubble.setOnCheckedChangeListener((button, checked) -> {
+                preferences().edit().putBoolean(DictationSetup.ENABLED, checked).apply();
+                showSettings();
+            });
+            dictation.addView(bubble);
+        }
+        dictation.addView(ui.button(enabled && ready ? "آزمایش و دسترسی‌ها" : "راه‌اندازی دکمهٔ شناور",
+                false, this::openDictationSetup));
+        content.addView(dictation);
+        ui.gap(content, 12);
         LinearLayout options=ui.card();
         CheckBox dark=checkbox("ظاهر تیره", preferences().getBoolean("dark",false));
         dark.setOnCheckedChangeListener((button,checked)->{
@@ -1193,7 +1270,8 @@ public final class StudioActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
-        if(tab==1) showLibrary();
+        if (tab == 1 && timing) toggleTiming();
+        else if (tab == 1) showLibrary();
         else if(tab!=3) showHome();
         else super.onBackPressed();
     }

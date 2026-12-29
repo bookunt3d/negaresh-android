@@ -1,10 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="app.negaresh"
-    android:versionCode="4"
-    android:versionName="2.1.0">
+    android:versionCode="5"
+    android:versionName="2.2.0">
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="35" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -20,6 +22,21 @@
         android:theme="@style/AppTheme">
         <service android:name=".ConversionService" android:exported="false"
             android:foregroundServiceType="dataSync|mediaProcessing" />
+        <service android:name=".DictationService" android:exported="true"
+            android:label="@string/dictation_accessibility_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/dictation_accessibility" />
+        </service>
+        <service android:name=".DictationCapture" android:exported="false"
+            android:foregroundServiceType="microphone" />
+        <activity android:name=".DictationStartActivity" android:exported="false"
+            android:excludeFromRecents="true" android:taskAffinity="app.negaresh.dictation"
+            android:theme="@style/DictationStartTheme" />
+        <activity android:name=".DictationSetup" android:exported="false"
+            android:windowSoftInputMode="adjustResize|stateAlwaysHidden" />
         <activity android:name=".StudioActivity" android:exported="true"
             android:launchMode="singleTop" android:windowSoftInputMode="adjustResize">
             <intent-filter>

@@ -2,7 +2,7 @@
 
 # Negaresh
 
-**Offline speech-to-text and timestamped editing for Android**
+**Offline speech-to-text and floating voice typing for Android**
 
 [Download signed APK](https://github.com/bookunt3d/negaresh-android/releases/latest/download/Negaresh.apk) · [Latest release](https://github.com/bookunt3d/negaresh-android/releases/latest) · [راهنمای فارسی](README.md)
 
@@ -19,15 +19,16 @@ Negaresh uses TinyASR for on-device live, recorded, and imported audio transcrip
 
 ## Workflow
 
-The home screen offers separate actions for live speech, recording, and opening a file. Recent projects appear below the actions. Use the bottom navigation for Home, Projects, and Settings.
+- Tap **Start recording** to see live text, or choose transcription after recording in the capture menu. The menu also offers full-screen captions and bookmarks.
+- Open or share audio or video files. The Android foreground queue reports progress, saves partial results, and supports cancellation.
+- Open a transcript to edit the continuous text, copy it, or share it. Use the three-dot menu for playback, time-aligned review, speaker labels, meeting notes, and exports. Edit timed segments in that view to update SRT or WebVTT. TXT, DOCX, and PDF use the continuous document. ZIP retains both views and any retained audio.
+- Change model packs, templates, the glossary, text size, and appearance in Settings.
 
-- Start live transcription or record speech for a final pass. The microphone view offers full-screen captions and bookmarks.
-- Open or share one or more audio or video files. The Android foreground queue shows progress and supports cancellation. Partial text is saved locally so it remains available if a job stops.
-- Open a project in the searchable library. Edit, search, play a timestamp, replay a range, or re-transcribe a segment in another language. Speaker labels are editable. Separate stereo channels can be transcribed as separate speakers.
-- Export text, DOCX, PDF, SRT, WebVTT, or a portable project archive. The project archive includes retained audio when available.
-- Set templates and a glossary, change transcript size, choose dark appearance, or manage model packs in settings. Meeting notes select relevant existing segments and link back to their audio.
+## Floating voice typing
 
-Automatic live recognition rechecks language after a long pause. Switches within a continuous utterance can be missed. Audio retention is optional. Microphone access is requested when capture starts, and capture ends when you leave the microphone screen. Internet access is used only for optional model downloads.
+The first-run setup walks through microphone access, display over other apps, and the Negaresh voice typing accessibility service. You can try insertion in a sample field or return to setup from Settings. With an editable field focused, tap the draggable microphone bubble to start. Committed words appear at the cursor while the current keyboard stays available. For editors that block direct insertion, stop capture and use the bubble's **Copy** action.
+
+The microphone starts after a tap and floating capture stops if the focused editor changes. Password fields are excluded. Floating audio and transcripts are processed on-device without a project history. Android 13 and later may require **Allow restricted settings** under the app's system information page for sideloaded builds. Internet access is used for optional model downloads.
 
 ## Build from source
 
