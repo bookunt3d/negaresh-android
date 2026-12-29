@@ -156,8 +156,18 @@ final class Transcriber {
                 }
                 events.phase(live ? "در حال شنیدن… صحبت کنید." : "در حال ضبط… صحبت کنید.");
             }
-            int count = recorder.read(buffer, 0, buffer.length, AudioRecord.READ_BLOCKING);
-            if (count <= 0) throw new IOException("Microphone read failed: " + count);
+            int count = 0;
+            while (count < buffer.length && !stop.get() && !cancelled.get()) {
+                int received = recorder.read(buffer, count, buffer.length - count,
+                        AudioRecord.READ_NON_BLOCKING);
+                if (received < 0) throw new IOException("Microphone read failed: " + received);
+                if (received == 0) android.os.SystemClock.sleep(15);
+                count += received;
+            }
+            if (count == 0) {
+                close();
+                return 0;
+            }
             long before = samples / SAMPLE_RATE;
             samples += count;
             if (samples / SAMPLE_RATE > before) events.progress(samples / SAMPLE_RATE, 0);
