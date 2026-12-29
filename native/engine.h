@@ -1,0 +1,18 @@
+#ifndef NEGARESH_ENGINE_H
+#define NEGARESH_ENGINE_H
+
+#include <stdbool.h>
+
+typedef struct {
+    void *context;
+    bool (*cancelled)(void *context);
+    bool (*words)(void *context, const char *utf8_json);
+    void (*progress)(void *context, double seconds, double duration);
+} RecognitionCallbacks;
+
+enum { RECOGNITION_ERROR = -1, RECOGNITION_OK = 0, RECOGNITION_CANCELLED = 1 };
+
+int recognize_file(const char *audio, const char *model, const char *vad, const char *lid,
+                   const char *language, RecognitionCallbacks callbacks, char *error, unsigned error_size);
+
+#endif
