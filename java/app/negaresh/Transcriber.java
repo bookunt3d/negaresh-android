@@ -238,7 +238,7 @@ final class Transcriber {
         if (model.isFile() || stopped.get()) return model;
         File temporary = File.createTempFile("model-", ".partial", directory);
         try {
-            try (InputStream compressed = context.getAssets().open(name + ".gz");
+            try (InputStream compressed = context.getAssets().open(name + ".gzip");
                  InputStream stream = new GZIPInputStream(compressed, BUFFER_SIZE)) {
                 copy(stream, temporary, stopped);
             }

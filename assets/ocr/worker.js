@@ -11,18 +11,13 @@ async function resource(path) {
   return response
 }
 
-async function gunzip(path) {
-  const response = await resource(path)
-  return new Response(response.body.pipeThrough(new DecompressionStream('gzip'))).text()
-}
-
 async function createReader() {
   const [det, rec, dict, lexicon, words, numbers, detPP] = await Promise.all([
     resource('./models/det.onnx').then(r => r.arrayBuffer()),
     resource('./models/rec.onnx').then(r => r.arrayBuffer()),
     resource('./models/rec.dict.txt').then(r => r.text()),
-    gunzip('./models/lexicon.txt.gz'),
-    gunzip('./models/words.tsv.gz'),
+    resource('./models/lexicon.txt').then(r => r.text()),
+    resource('./models/words.tsv').then(r => r.text()),
     resource('./models/numbers.onnx').then(r => r.arrayBuffer()),
     resource('./models/detector.json').then(r => r.json()),
   ])

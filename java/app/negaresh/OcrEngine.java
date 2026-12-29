@@ -144,7 +144,7 @@ final class OcrEngine {
         if (name.endsWith(".mjs") || name.endsWith(".js")) return "text/javascript";
         if (name.endsWith(".html")) return "text/html";
         if (name.endsWith(".json")) return "application/json";
-        if (name.endsWith(".txt")) return "text/plain";
+        if (name.endsWith(".txt") || name.endsWith(".tsv")) return "text/plain";
         if (name.endsWith(".wasm")) return "application/wasm";
         return "application/octet-stream";
     }

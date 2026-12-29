@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Bundle the pinned Khatkhan models and runtime without downloading at build time."""
+import gzip
 import hashlib
 import json
 import re
@@ -30,8 +31,12 @@ vendor = destination / "vendor"
 models.mkdir(parents=True, exist_ok=True)
 vendor.mkdir(parents=True, exist_ok=True)
 with zipfile.ZipFile(model_zip) as archive:
-    for name in ("rec.onnx", "rec.dict.txt", "lexicon.txt.gz", "words.tsv.gz", "numbers.onnx"):
+    for name in ("rec.onnx", "rec.dict.txt", "numbers.onnx"):
         (models / name).write_bytes(archive.read(name))
+    # AGP treats .gz assets as inputs to expand. Give the reader stable, plain-text paths.
+    for name in ("lexicon.txt", "words.tsv"):
+        (models / (name + ".gz")).unlink(missing_ok=True)
+        (models / name).write_bytes(gzip.decompress(archive.read(name + ".gz")))
     (models / "det.onnx").write_bytes(archive.read("det/inference.onnx"))
     detector = archive.read("det/inference.yml").decode()
     keys = {"thresh": "thresh", "boxThresh": "box_thresh", "unclipRatio": "unclip_ratio"}

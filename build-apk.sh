@@ -15,7 +15,9 @@ tools="$ANDROID_SDK_ROOT/build-tools/35.0.0"
 mkdir -p build/package/assets
 for file in en-fa.tzf.gz silero_vad.onnx.gz tinylid.bin.gz; do
     gzip -t "$MODELS_DIR/$file"
-    cp "$MODELS_DIR/$file" "build/package/assets/$file"
+    # A .gz asset is expanded and renamed by AGP before it reaches the APK.
+    rm -f "build/package/assets/$file"
+    cp "$MODELS_DIR/$file" "build/package/assets/${file%.gz}.gzip"
 done
 cp "$TINYASR_DIR/LICENSE" build/package/assets/TinyASR-LICENSE.txt
 cp "$TINYASR_DIR/LICENSE-EXCEPTION.md" build/package/assets/TinyASR-LICENSE-EXCEPTION.md
@@ -34,6 +36,22 @@ android_build_dir="${ANDROID_BUILD_DIR:-build/android}"
 "${GRADLE:-gradle}" --no-daemon "-PandroidBuildDir=$android_build_dir" assembleRelease
 unsigned=$(find "$android_build_dir/outputs/apk/release" -maxdepth 1 -name '*-unsigned.apk' -print -quit)
 test -n "$unsigned"
+# Validate paths in the actual APK, after Gradle's asset transforms.
+python3 - "$unsigned" <<'PY_CHECK_APK'
+import sys
+from zipfile import ZipFile
+
+with ZipFile(sys.argv[1]) as apk:
+    for name in ("en-fa.tzf", "silero_vad.onnx", "tinylid.bin"):
+        with apk.open(f"assets/{name}.gzip") as stream:
+            if stream.read(2) != b"\x1f\x8b":
+                raise SystemExit(f"Bundled speech model is not gzip: {name}")
+    for name in ("lexicon.txt", "words.tsv"):
+        with apk.open(f"assets/ocr/models/{name}") as stream:
+            signature = stream.read(2)
+            if not signature or signature == b"\x1f\x8b":
+                raise SystemExit(f"OCR dictionary is not plain text: {name}")
+PY_CHECK_APK
 aligned="$android_build_dir/negaresh-aligned.apk"
 "$tools/zipalign" -P 16 -f 4 "$unsigned" "$aligned"
 
