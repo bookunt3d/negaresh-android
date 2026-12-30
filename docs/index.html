@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>راهنمای نگارش برای اندروید</title>
+  <meta name="description" content="راهنمای فارسی نگارش برای تبدیل گفتار، عکس و PDF به متن، تایپ صوتی، ترجمهٔ آفلاین و ساخت زیرنویس ویدیو. همراه با معرفی مدل‌ها و فناوری‌ها.">
+  <meta name="theme-color" content="#f6f5ed">
+  <link rel="canonical" href="https://bookunt3d.github.io/negaresh-android/">
+  <meta property="og:type" content="website">
+  <meta property="og:locale" content="fa_IR">
+  <meta property="og:title" content="راهنمای نگارش برای اندروید">
+  <meta property="og:description" content="از ضبط زنده و خواندن PDF تا ترجمهٔ آفلاین و زیرنویس ویدیو. روش استفاده و مدل‌های پشت نگارش را بشناس.">
+  <meta property="og:url" content="https://bookunt3d.github.io/negaresh-android/">
+  <meta property="og:image" content="https://bookunt3d.github.io/negaresh-android/social-guide.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="راهنمای نگارش برای اندروید، همراه با تصویری از بخش ضبط گفتار">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="stylesheet" href="guide.css">
+</head>
+<body>
+  <a class="skip" href="#main">رفتن به محتوای اصلی</a>
+  <header class="top">
+    <div class="shell top-inner">
+      <a class="wordmark" href="#main">نگارش</a>
+      <nav aria-label="دسترسی سریع">
+        <a href="#start">شروع سریع</a>
+        <a href="#models">مدل‌ها</a>
+        <a href="https://github.com/bookunt3d/negaresh-android">گیت‌هاب <span aria-hidden="true">↗</span></a>
+      </nav>
+    </div>
+  </header>
+  <main id="main">
+    <section class="hero shell" aria-labelledby="page-title">
+      <div class="hero-copy">
+        <h1 id="page-title">راهنمای نگارش</h1>
+        <p class="lead">گفتار، عکس و PDF را به متن تبدیل کن. متن را ترجمه کن، در برنامه‌های دیگر با صدا تایپ کن یا زیرنویس را روی ویدیو بنشان.</p>
+        <div class="hero-actions">
+          <a class="button primary" href="https://github.com/bookunt3d/negaresh-android/releases/latest/download/Negaresh.apk">دانلود آخرین APK <span aria-hidden="true">↓</span></a>
+          <a class="button" href="#workflows">روش استفاده <span aria-hidden="true">↓</span></a>
+        </div>
+        <p class="support">اندروید ۷ به بالا · پردازش روی دستگاه · راهنمای نسخهٔ <bdi>۲٫۴٫۲</bdi></p>
+      </div>
+      <figure class="hero-visual">
+        <div class="image-frame">
+          <img src="screenshots/negaresh-microphone.png" width="420" height="820"
+               alt="تصویر واقعی نمای ضبط گفتار نگارش با موج صدا و انتخاب زبان">
+        </div>
+        <figcaption>نمای ضبط گفتار در نسخهٔ ۲٫۱</figcaption>
+      </figure>
+    </section>
+
+    <div class="shell layout">
+      <aside class="contents" aria-label="فهرست راهنما">
+        <p>در این صفحه</p>
+        <nav>
+          <a href="#start">نصب و شروع</a>
+          <a href="#workflows">قابلیت‌ها و مسیرها</a>
+          <a href="#export">پروژه‌ها و خروجی</a>
+          <a href="#models">مدل‌ها</a>
+          <a href="#technology">فناوری‌ها</a>
+          <a href="#privacy">مجوزها و حریم خصوصی</a>
+          <a href="#help">رفع مشکل</a>
+          <a href="#source">سورس و مجوزها</a>
+        </nav>
+      </aside>
+      <div class="article">
+        <section id="start">
+          <h2>نصب و شروع</h2>
+          <ol class="steps">
+            <li>از صفحهٔ ریلیز، <bdi><code>Negaresh.apk</code></bdi> را بگیر. APK برای دستگاه‌های <bdi>ARM64</bdi> و <bdi>x86_64</bdi> با اندروید ۷ به بالا ساخته شده است. اگر از قبل نگارش را با همین کلید امضا نصب کرده‌ای، می‌توانی نسخهٔ تازه را روی آن نصب کنی. <a href="https://github.com/bookunt3d/negaresh-android/releases/latest">صفحهٔ ریلیز</a></li>
+            <li>در خانه، <strong>شروع ضبط</strong>، <strong>انتخاب فایل صوتی</strong> یا <strong>خواندن عکس و PDF</strong> را بزن. ابزار زیرنویس ویدیو در نوار پایین است.</li>
+            <li>تنظیمات از منوی بالای صفحه باز می‌شود. مدیریت بسته‌ها در گروه‌های <strong>مدل صدا</strong>، <strong>مدل OCR</strong> و <strong>مدل ترجمه</strong> قرار دارد.</li>
+          </ol>
+          <p class="note">مدل پایهٔ فارسی و انگلیسی و مدل‌های OCR همراه APK هستند. مدل‌های ترجمه و بسته‌های دیگر گفتار هنگام نیاز دریافت یا وارد می‌شوند.</p>
+        </section>
+
+        <section id="workflows">
+          <h2>قابلیت‌ها و مسیرها</h2>
+
+          <article class="workflow" id="speech">
+            <h3>ضبط و تبدیل فایل صوتی یا ویدیویی</h3>
+            <p>با <strong>شروع ضبط</strong> متن در طول گفتار ظاهر می‌شود. در منوی ضبط، <strong>تبدیل پس از پایان ضبط</strong>، انتخاب زبان، ثبت نشانک و نمایش تمام‌صفحه در دسترس‌اند.</p>
+            <p>برای فایل، <strong>انتخاب فایل صوتی</strong> در خانه را بزن یا صوت و ویدیو را از منوی اشتراک‌گذاری اندروید به نگارش بفرست. پیش از پردازش می‌توانی بازهٔ زمانی، زبان گفتار و نگهداری صدا را مشخص کنی. اگر دو صدا در کانال‌های چپ و راست جدا هستند، حالت دوکاناله را انتخاب کن.</p>
+            <p>در حالت خودکار، برنامه زبان‌های فعال‌شده را بررسی می‌کند. تشخیص زنده بعد از مکث زبان را بازبینی می‌کند و ممکن است تغییر زبان میان یک عبارت پیوسته را از دست بدهد. <a href="https://github.com/bookunt3d/negaresh-android/blob/main/java/app/negaresh/ModelPacks.java">کد مدیریت زبان‌ها</a></p>
+          </article>
+
+          <article class="workflow" id="dictation">
+            <h3>تایپ صوتی شناور</h3>
+            <ol class="steps">
+              <li>از <strong>تنظیمات ← ظاهر و دسترسی ← راه‌اندازی دکمهٔ شناور</strong> مجوز میکروفون، نمایش روی برنامه‌های دیگر و سرویس <strong>تایپ صوتی نگارش</strong> را فعال کن.</li>
+              <li>در یک کادر متنی سازگار بزن تا دکمهٔ میکروفون ظاهر شود. دکمه را می‌توانی جابه‌جا کنی.</li>
+              <li>لمس اول ضبط را شروع می‌کند و لمس دوم آن را متوقف می‌کند. گفتار در محل نشانگر وارد می‌شود. کیبورد فعلی گوشی در دسترس است.</li>
+            </ol>
+            <p>برای درج متن ترجمه‌شده، <strong>تنظیمات ← مدل ترجمه ← ترجمه در تایپ شناور</strong> را باز کن و زبان گفتار و مقصد را انتخاب کن. در این حالت دکمهٔ آماده بنفش است و ترجمه به‌صورت عبارت‌به‌عبارت درج می‌شود. <a href="https://github.com/bookunt3d/negaresh-android/blob/main/java/app/negaresh/DictationService.java">کد تایپ شناور</a></p>
+          </article>
+
+          <article class="workflow" id="ocr">
+            <h3>خواندن عکس، PDF و متن روی صفحه</h3>
+            <p>در خانه <strong>خواندن عکس و PDF</strong> را بزن یا فایل را به نگارش اشتراک‌گذاری کن. صفحه‌های PDF، از جمله اسکن‌ها، به‌ترتیب خوانده می‌شوند. می‌توانی نتیجه را ویرایش، ترجمه، کپی یا در «متن‌ها» ذخیره کنی.</p>
+            <p>در اندروید ۱۲ به بالا، از همان بخش <strong>میان‌بر متن صفحه</strong> را باز کن و کاشی «متن صفحه» را به تنظیمات سریع اضافه کن. پس از فعال‌کردن دسترسی‌پذیری نگارش، کاشی را روی صفحهٔ موردنظر بزن. برای خواندن بخش کوچکی از صفحه، روی پیش‌نمایش محدوده‌ای بکش و «خواندن محدودهٔ انتخابی» را بزن.</p>
+            <p>مدل برای فارسی چاپی آموزش دیده است. عکس تار، نوشتهٔ دست‌نویس، جدول‌های پیچیده و ترتیب ستون‌ها ممکن است نتیجهٔ ضعیف‌تری بدهند. اعداد مهم را با تصویر اصلی تطبیق بده. <a href="https://github.com/RezaRoustaei/khatkhan/blob/main/docs/model-card.md">کارت مدل خط‌خوان</a></p>
+          </article>
+
+          <article class="workflow" id="translation">
+            <h3>ترجمهٔ متن</h3>
+            <p>در پروژه و خروجی OCR، <strong>ترجمه</strong> را بزن و زبان متن و مقصد را انتخاب کن. در ضبط زنده، «ترجمهٔ متن» از منوی ضبط، متن موجود تا همان لحظه را می‌گیرد. نتیجه را می‌توانی کپی، اشتراک‌گذاری یا در پروژه‌ای جدا ذخیره کنی.</p>
+            <p>در نمای بازبینی می‌توانی یک بند را ترجمه کنی یا «ترجمه با حفظ زمان‌بندی» را برای ساخت پروژهٔ زیرنویس با زمان‌های منبع انتخاب کنی. در برنامه‌هایی که منوی انتخاب متن اندروید را پشتیبانی می‌کنند، گزینهٔ «ترجمه با نگارش» نیز در همان منو ظاهر می‌شود.</p>
+            <p>معمولاً هر مدل زبانی حدود ۳۰ مگابایت است. پس از دریافت مدل‌های لازم، ترجمه روی دستگاه انجام می‌شود. در ترجمه بین دو زبان غیرانگلیسی، ML Kit از انگلیسی به‌عنوان زبان واسط استفاده می‌کند. <a href="https://developers.google.com/ml-kit/language/translation">مستندات ترجمه</a> · <a href="https://developers.google.com/ml-kit/language/translation/translation-language-support">زبان‌های پشتیبانی‌شده</a></p>
+          </article>
+
+          <article class="workflow" id="video">
+            <h3>زیرنویس ویدیو</h3>
+            <ol class="steps">
+              <li>از نوار پایین <strong>زیرنویس ویدیو</strong> را باز کن و فایل را انتخاب کن.</li>
+              <li><strong>زبان اصلی</strong> یا <strong>ترجمه</strong> را بزن. در حالت ترجمه، زبان گفتار و زبان زیرنویس را انتخاب کن. فارسی مقصد پیش‌فرض است.</li>
+              <li><strong>ساخت ویدیوی زیرنویس‌شده</strong> را بزن و پس از آماده‌شدن، فایل MP4 را ذخیره کن. زیرنویس بخشی از تصویر فایل خروجی است.</li>
+            </ol>
+            <p>زبان گفتار از میان مدل‌های قابل استفادهٔ نگارش انتخاب می‌شود. سرعت ساخت و سازگاری خروجی به ویدیو و کدک‌های دستگاه بستگی دارد. <a href="https://github.com/bookunt3d/negaresh-android/blob/main/java/app/negaresh/VideoSubtitleService.java">کد ساخت ویدیو</a></p>
+          </article>
+        </section>
+
+        <section id="export">
+          <h2>پروژه‌ها و خروجی</h2>
+          <p>متن‌ها در بخش <strong>متن‌ها</strong> باز می‌شوند. نمای پیوسته برای ویرایش، کپی و اشتراک‌گذاری است. نمای زمان‌دار از منوی بالای پروژه باز می‌شود و برای پخش از محل بند، تغییر برچسب گوینده و اصلاح زیرنویس کاربرد دارد. اگر هنگام تبدیل گزینهٔ نگهداری صدا فعال بوده، صدای پروژه برای بازبینی در دسترس است.</p>
+          <dl class="rows">
+            <div><dt><bdi>TXT · DOCX · PDF</bdi></dt><dd>گرفتن خروجی خواندنی از متن پیوسته و ویرایش‌های همان نما.</dd></div>
+            <div><dt><bdi>SRT · VTT</bdi></dt><dd>خروجی بندهای زمان‌دار. اصلاح متن زیرنویس از نمای بازبینی انجام می‌شود.</dd></div>
+            <div><dt><bdi>ZIP</bdi></dt><dd>بستهٔ پروژهٔ قابل انتقال شامل اطلاعات متن، بندها و فایل صوتی در صورت نگهداری.</dd></div>
+            <div><dt><bdi>MP4</bdi></dt><dd>خروجی تب زیرنویس ویدیو با نوشته روی تصویر.</dd></div>
+          </dl>
+          <p>قالب و واژه‌نامه، اندازهٔ متن، ظاهر تیره و یادداشت‌های پیشنهادی جلسه هم در برنامه در دسترس‌اند. <a href="https://github.com/bookunt3d/negaresh-android/blob/main/java/app/negaresh/Export.java">پیاده‌سازی قالب‌های خروجی</a></p>
+        </section>
+
+        <section id="models">
+          <h2>مدل‌های استفاده‌شده</h2>
+          <p>اندازه‌های زیر تقریبی‌اند. برای گفتار، حجم فایل فشردهٔ همراه برنامه ذکر شده است. ردیف‌های OCR حجم فایل ONNX را نشان می‌دهند.</p>
+          <dl class="rows models">
+            <div><dt><bdi>TinyASR en-fa</bdi><span>۳۰٫۱ مگابایت · داخل APK</span></dt><dd>مدل پایهٔ تبدیل گفتار فارسی و انگلیسی به متن. بسته‌های رسمی دیگر را می‌توان از بخش «مدل صدا» دانلود کرد یا با فایل <bdi><code>.tzf.gz</code></bdi> وارد کرد. <a href="https://huggingface.co/TelegramMessenger/TinyASR">مدل‌ها</a> · <a href="https://github.com/bookunt3d/negaresh-android/blob/main/assets/language-packs.json">فهرست بسته‌های نگارش</a></dd></div>
+            <div><dt><bdi>Silero VAD</bdi><span>۱٫۹ مگابایت · داخل APK</span></dt><dd>بخش‌های دارای گفتار و مکث را در سیگنال صوتی مشخص می‌کند. <a href="https://github.com/snakers4/silero-vad">سورس و مجوز</a></dd></div>
+            <div><dt><bdi>TinyLID</bdi><span>۳٫۹ مگابایت · داخل APK</span></dt><dd>به انتخاب زبان گفتار بین مدل‌های فعال در حالت خودکار کمک می‌کند. <a href="https://github.com/dkaraush/tinyasr">پروژهٔ TinyASR</a></dd></div>
+            <div><dt><bdi>Khatkhan K8</bdi><span>۸ مگابایت · داخل APK</span></dt><dd>نسخهٔ فاین‌تیون‌شدهٔ <bdi>PP-OCRv5 Mobile</bdi> برای تشخیص نویسه‌های هر خط از متن چاپی فارسی. <a href="https://github.com/RezaRoustaei/khatkhan/blob/main/docs/model-card.md">کارت مدل</a></dd></div>
+            <div><dt><bdi>PP-OCRv6 Small Detector</bdi><span>۹٫۹ مگابایت · داخل APK</span></dt><dd>پیش از خواندن متن، خط‌ها را در عکس یا صفحهٔ رندرشده پیدا می‌کند. <a href="https://github.com/RezaRoustaei/khatkhan/releases/tag/v1.0.0">بستهٔ مدل خط‌خوان</a></dd></div>
+            <div><dt><bdi>Khatkhan numbers.onnx</bdi><span>۱٫۶ مگابایت · داخل APK</span></dt><dd>مدل کمکی برای بازخوانی اعداد و شماره‌های پانویس در خط‌خوان. واژه‌نامه و شمارش واژه‌ها هم در APK بسته‌بندی می‌شوند. <a href="https://github.com/RezaRoustaei/khatkhan/blob/main/docs/model-card.md">جزئیات بازخوانی اعداد</a></dd></div>
+            <div><dt><bdi>Google ML Kit Translation</bdi><span>حدود ۳۰ مگابایت برای هر مدل زبانی · دانلود جداگانه</span></dt><dd>ترجمهٔ محلی متن و زیرنویس پس از دریافت مدل‌های موردنیاز. در «مدل ترجمه» می‌توان مدل‌ها را دریافت یا حذف کرد. <a href="https://developers.google.com/ml-kit/language/translation/android">راهنمای اندروید</a></dd></div>
+          </dl>
+        </section>
+
+        <section id="technology">
+          <h2>فناوری‌ها و مسیر پردازش</h2>
+          <dl class="rows">
+            <div><dt>اپ بومی اندروید</dt><dd>رابط Java با ابزارک‌های خود اندروید، چیدمان راست‌به‌چپ و فونت وزیرمتن. انتخاب ورودی و محل ذخیره از فایل‌خوان سیستم انجام می‌شود.</dd></div>
+            <div><dt>موتور گفتار</dt><dd>کتابخانه‌های <bdi>FFmpeg 7.1.4</bdi> ورودی را باز و صدا را برای مدل آماده می‌کنند. برنامه از طریق <bdi>JNI</bdi> پردازش بومی C و موتور TinyASR نوشته‌شده با Rust را فراخوانی می‌کند.</dd></div>
+            <div><dt>موتور OCR</dt><dd>PDF با <bdi>Android PdfRenderer</bdi> به تصویر صفحه تبدیل می‌شود. خوانندهٔ جاوااسکریپت خط‌خوان در WebView محلی با <bdi>ONNX Runtime Web 1.31.1</bdi> و WebAssembly مدل‌ها را اجرا می‌کند. <bdi>bidi-js</bdi> به پردازش جهت متن کمک می‌کند.</dd></div>
+            <div><dt>درج و انتخاب متن</dt><dd>در سرویس دسترسی‌پذیری، دکمهٔ شناور به کادر فعال متصل می‌شود. درج متن با اتصال ویرایشگر دسترسی‌پذیری در اندروید ۱۳ به بالا یا کنش ویرایش کادر انجام می‌شود. منوی انتخاب متن از <bdi><code>ACTION_PROCESS_TEXT</code></bdi> استفاده می‌کند.</dd></div>
+            <div><dt>ترجمه و ساخت MP4</dt><dd><bdi>ML Kit Translate 17.0.3</bdi> متن را ترجمه می‌کند. <bdi>AndroidX Media3 Transformer 1.5.1</bdi> بندهای زمان‌دار را با وزیرمتن روی فریم‌ها می‌نشاند و فایل MP4 می‌سازد.</dd></div>
+          </dl>
+          <p>نسخهٔ ۲٫۴٫۲ با <bdi>Android Gradle Plugin 8.9.2</bdi> و <bdi>Android SDK 35</bdi> بسته‌بندی شده است. کمینهٔ نسخهٔ اندروید <bdi>API 24</bdi> است. <a href="https://github.com/bookunt3d/negaresh-android/blob/main/build.gradle">تنظیمات ساخت</a> · <a href="https://github.com/bookunt3d/negaresh-android/blob/main/NOTICE.md">وابستگی‌ها و مجوزها</a></p>
+        </section>
+
+        <section id="privacy">
+          <h2>مجوزها و حریم خصوصی</h2>
+          <dl class="rows">
+            <div><dt>میکروفون</dt><dd>برای ضبط در خود برنامه و تایپ صوتی. تایپ شناور با لمس دکمه شروع می‌شود و با خروج از کادر مقصد متوقف می‌شود.</dd></div>
+            <div><dt>نمایش روی برنامه‌ها و دسترسی‌پذیری</dt><dd>برای دکمهٔ شناور و درج در کادر فعال. کادر رمز عبور از درج صوتی مستثنا است. دسترسی‌پذیری برای کاشی «متن صفحه» هم استفاده می‌شود.</dd></div>
+            <div><dt>تصویر صفحه</dt><dd>پس از لمس کاشی گرفته می‌شود و موقت در حافظهٔ برنامه می‌ماند. اندروید می‌تواند عکس‌گرفتن از صفحه‌های محافظت‌شده را محدود کند.</dd></div>
+            <div><dt>اینترنت و فایل‌ها</dt><dd>پردازش مدل‌ها روی دستگاه است. دریافت APK، مدل‌های گفتار اختیاری و مدل‌های زبان ترجمه به اینترنت نیاز دارد. انتخاب و ذخیرهٔ فایل از پنجرهٔ انتخاب فایل اندروید انجام می‌شود.</dd></div>
+          </dl>
+        </section>
+
+        <section id="help">
+          <h2>اگر گزینه‌ای کار نکرد</h2>
+          <div class="faq">
+            <details>
+              <summary>OCR خطا می‌دهد یا متن خالی است</summary>
+              <p>نسخهٔ ۲٫۴٫۲ مشکل بسته‌بندی واژه‌نامه‌های OCR در نسخه‌های قبلی را اصلاح کرده است. برای OCR به WebView به‌روز نیاز است. برای عکس تار، کادر کوچک‌تر یا تصویر واضح‌تری امتحان کن. <a href="https://github.com/bookunt3d/negaresh-android/releases/tag/v2.4.2">یادداشت ریلیز ۲٫۴٫۲</a></p>
+            </details>
+            <details>
+              <summary>کاشی متن صفحه یا تایپ شناور فعال نمی‌شود</summary>
+              <p>مجوزهای مسیر مربوط را در تنظیمات اندروید بررسی کن. کاشی متن صفحه از اندروید ۱۲ به بالا در دسترس است. در اندروید ۱۳ به بالا، ممکن است برای فعال‌کردن سرویس دسترسی‌پذیری APK لازم باشد در منوی اطلاعات برنامه «اجازهٔ تنظیمات محدود» را بزنید.</p>
+            </details>
+            <details>
+              <summary>ترجمه برای اولین بار منتظر می‌ماند</summary>
+              <p>دانلود مدل‌های زبان را از «تنظیمات ← مدل ترجمه» بررسی کن. اگر گزینهٔ دانلود فقط با وای‌فای فعال است، برای دریافت مدل به وای‌فای وصل شو.</p>
+            </details>
+            <details>
+              <summary>ساخت ویدیو یا ذخیرهٔ MP4 تمام نمی‌شود</summary>
+              <p>اگر فایل باز نمی‌شود، ورودی سازگار با کدک‌های دستگاه و فضای خالی را بررسی کن. بعد از ساخت، «ذخیرهٔ آخرین ویدیوی آماده» را بزن و محل ذخیرهٔ MP4 را انتخاب کن.</p>
+            </details>
+          </div>
+        </section>
+
+        <section id="source">
+          <h2>سورس، ساخت و مجوزها</h2>
+          <p>کد برنامه تحت <bdi>GPL‑3.0-or-later</bdi> منتشر شده است. مجوز مدل‌ها، کتابخانه‌ها، واژه‌نامه و فونت در اطلاعیهٔ وابستگی‌ها مشخص شده. بستهٔ سورس شامل کد ساخت و فایل‌های مدل همراه برنامه است. Gradle وابستگی‌های Media3 و ML Kit را هنگام ساخت از Maven دریافت می‌کند. <a href="https://github.com/bookunt3d/negaresh-android/blob/main/LICENSE">مجوز برنامه</a> · <a href="https://github.com/bookunt3d/negaresh-android/blob/main/NOTICE.md">مجوز وابستگی‌ها</a></p>
+          <div class="end-links">
+            <a class="button primary" href="https://github.com/bookunt3d/negaresh-android/releases/latest/download/Negaresh-source.tar.gz">دانلود بستهٔ سورس</a>
+            <a class="button" href="https://github.com/bookunt3d/negaresh-android#ساخت-از-سورس">دستور ساخت</a>
+            <a class="button" href="https://github.com/bookunt3d/negaresh-android/issues">گزارش مشکل</a>
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+  <footer class="footer">
+    <div class="shell footer-inner">
+      <p>راهنمای نگارش برای اندروید</p>
+      <a href="https://github.com/bookunt3d/negaresh-android">مخزن نگارش در گیت‌هاب <span aria-hidden="true">↗</span></a>
+    </div>
+  </footer>
+</body>
+</html>
